@@ -128,6 +128,7 @@ export interface DeskDocumentRowLike {
   source_documents?: unknown;
   width?: number | null;
   height?: number | null;
+  updated_at?: string | null;
 }
 
 export interface DocumentPageRowLike {
@@ -164,6 +165,7 @@ export function mapRowToMcpDeskItem(
     height: row.height ?? null,
     pageCount: row.page_count,
     currentPageIndex: row.current_page_index,
+    ...(row.updated_at ? { updatedAt: row.updated_at } : {}),
   };
 
   if (row.item_type === 'sticky_note') {
@@ -278,18 +280,63 @@ export function enforceDeskPayloadBudget<T>(
   return { items: result, truncated };
 }
 
-export interface CreateItemPageInput {
-  page_number: number;
-  title: string | null;
-  content: string;
+export const VALID_STICKY_COLORS = [
+  '#fef08a',
+  '#fed7aa',
+  '#bbf7d0',
+  '#bae6fd',
+  '#fbcfe8',
+] as const;
+
+export const DESK_COORD_MIN = -20000;
+export const DESK_COORD_MAX = 20000;
+export const MAX_STICKY_TEXT_CHARS = 2000;
+export const MAX_ITEM_TITLE_CHARS = 100;
+export const MAX_ITEMS_PER_SPACE = 200;
+
+export function validateStickyColor(
+  raw: unknown,
+  defaultColor = '#fef08a'
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: defaultColor };
+  }
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'Tham số color phải là chuỗi mã màu hex hợp lệ.' };
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (!(VALID_STICKY_COLORS as readonly string[]).includes(normalized)) {
+    return {
+      ok: false,
+      error: `Màu không hợp lệ (${raw}). Chỉ chấp nhận: ${VALID_STICKY_COLORS.join(', ')}.`,
+    };
+  }
+  return { ok: true, value: normalized };
 }
 
-export interface CreateItemInsertPayload {
-  row: Omit<DeskDocumentRowLike, 'id'>;
-  pages: CreateItemPageInput[];
+export function clampFiniteNumber(
+  raw: unknown,
+  defaultVal: number,
+  min: number,
+  max: number,
+  fieldName: string
+): { ok: true; value: number } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: defaultVal };
+  }
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return { ok: false, error: `Tham số ${fieldName} phải là số hữu hạn.` };
+  }
+  if (raw < min || raw > max) {
+    return {
+      ok: false,
+      error: `Tham số ${fieldName} phải nằm trong khoảng ${min}..${max}.`,
+    };
+  }
+  return { ok: true, value: Math.round(raw * 100) / 100 };
 }
 
-export function computeNextDeskPosition(
+export function computeNextStickyPosition(
   existing: Array<{ x?: number | null; y?: number | null; z_index?: number | null }>
 ): { nextX: number; nextY: number; nextZIndex: number } {
   let maxZ = 0;
@@ -302,267 +349,251 @@ export function computeNextDeskPosition(
   const col = idx % 4;
   const row = Math.floor(idx / 4);
   return {
-    nextX: 120 + col * 320,
-    nextY: 120 + row * 260,
+    nextX: 120 + col * 260,
+    nextY: 120 + row * 240,
     nextZIndex: maxZ + 1,
   };
 }
 
-function clampFloat(
-  raw: unknown,
-  defaultVal: number,
-  min: number,
-  max: number,
-  fieldName: string
-): { ok: true; value: number } | { ok: false; error: string } {
-  if (raw === undefined || raw === null) {
-    return { ok: true, value: defaultVal };
-  }
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
-    return { ok: false, error: `Tham số ${fieldName} phải là số hợp lệ.` };
-  }
-  if (raw < min || raw > max) {
-    return {
-      ok: false,
-      error: `Tham số ${fieldName} phải nằm trong khoảng ${min}–${max}.`,
-    };
-  }
-  return { ok: true, value: raw };
-}
-
-export function validateCreateItemInput(
+export function validateAddStickyNoteInput(
   args: Record<string, unknown>,
-  defaults: { nextX?: number; nextY?: number; nextZIndex?: number } = {}
-): { ok: true; spaceId: string; payload: CreateItemInsertPayload } | { ok: false; error: string } {
-  const spaceId = args.space_id;
-  if (!isValidUuid(spaceId)) {
+  defaults: { nextX: number; nextY: number; nextZIndex: number }
+):
+  | {
+      ok: true;
+      spaceId: string;
+      row: {
+        space_id: string;
+        title: string;
+        item_type: 'sticky_note';
+        x: number;
+        y: number;
+        rotation: number;
+        scale: number;
+        z_index: number;
+        page_count: number;
+        current_page_index: number;
+        sticky_text: string;
+        sticky_color: string;
+        width: number;
+        height: number;
+        is_binder: boolean;
+        is_bold: boolean;
+        is_exam_sheet: boolean;
+      };
+    }
+  | { ok: false; error: string } {
+  if (!isValidUuid(args.space_id)) {
     return { ok: false, error: 'Tham số space_id không phải UUID hợp lệ.' };
   }
-
-  const itemType = args.item_type;
-  if (
-    typeof itemType !== 'string' ||
-    !(VALID_ITEM_TYPES as readonly string[]).includes(itemType)
-  ) {
+  if (typeof args.text !== 'string' || args.text.trim().length === 0) {
+    return { ok: false, error: 'Tham số text là bắt buộc và không được để trống.' };
+  }
+  if (args.text.length > MAX_STICKY_TEXT_CHARS) {
     return {
       ok: false,
-      error: `Loại vật thể item_type không hợp lệ: ${String(itemType)}.`,
+      error: `Nội dung ghi chú tối đa ${MAX_STICKY_TEXT_CHARS} ký tự.`,
     };
   }
 
-  if (typeof args.title !== 'string' || args.title.trim().length === 0) {
-    return { ok: false, error: 'Tham số title là bắt buộc và không được để trống.' };
-  }
-  const title = args.title.trim().slice(0, 200);
+  const colorCheck = validateStickyColor(args.color, '#fef08a');
+  if (!colorCheck.ok) return colorCheck;
 
-  const xCheck = clampFloat(args.x, defaults.nextX ?? 120, -50000, 50000, 'x');
+  const xCheck = clampFiniteNumber(
+    args.x,
+    defaults.nextX,
+    DESK_COORD_MIN,
+    DESK_COORD_MAX,
+    'x'
+  );
   if (!xCheck.ok) return xCheck;
-  const yCheck = clampFloat(args.y, defaults.nextY ?? 120, -50000, 50000, 'y');
+
+  const yCheck = clampFiniteNumber(
+    args.y,
+    defaults.nextY,
+    DESK_COORD_MIN,
+    DESK_COORD_MAX,
+    'y'
+  );
   if (!yCheck.ok) return yCheck;
-  const rotCheck = clampFloat(args.rotation, 0, -180, 180, 'rotation');
-  if (!rotCheck.ok) return rotCheck;
-  const scaleCheck = clampFloat(args.scale, 1, 0.2, 3, 'scale');
-  if (!scaleCheck.ok) return scaleCheck;
 
-  let width: number | null = null;
-  if (args.width !== undefined && args.width !== null) {
-    const wCheck = clampFloat(args.width, 260, 80, 3000, 'width');
-    if (!wCheck.ok) return wCheck;
-    width = wCheck.value;
-  }
-
-  let height: number | null = null;
-  if (args.height !== undefined && args.height !== null) {
-    const hCheck = clampFloat(args.height, 260, 80, 3000, 'height');
-    if (!hCheck.ok) return hCheck;
-    height = hCheck.value;
-  }
-
-  const zIndex = defaults.nextZIndex && defaults.nextZIndex >= 1 ? defaults.nextZIndex : 1;
-  const contentStr = typeof args.content === 'string' ? args.content.slice(0, 50000) : undefined;
-
-  const row: Omit<DeskDocumentRowLike, 'id'> = {
-    space_id: spaceId.trim(),
-    title,
-    item_type: itemType,
-    x: xCheck.value,
-    y: yCheck.value,
-    rotation: rotCheck.value,
-    scale: scaleCheck.value,
-    z_index: zIndex,
-    page_count: 1,
-    current_page_index: 0,
-    is_binder: false,
-    color_theme: typeof args.color_theme === 'string' ? args.color_theme.slice(0, 64) : null,
-    cover_color: typeof args.cover_color === 'string' ? args.cover_color.slice(0, 64) : null,
-    sticky_text: null,
-    sticky_color: null,
-    text_align: null,
-    is_bold: false,
-    is_exam_sheet: itemType === 'exam_sheet',
-    exam_data: null,
-    source_documents: null,
-    width,
-    height,
+  return {
+    ok: true,
+    spaceId: args.space_id.trim(),
+    row: {
+      space_id: args.space_id.trim(),
+      title: 'Ghi chú',
+      item_type: 'sticky_note',
+      x: xCheck.value,
+      y: yCheck.value,
+      rotation: 0,
+      scale: 1,
+      z_index: Math.max(1, defaults.nextZIndex),
+      page_count: 1,
+      current_page_index: 0,
+      sticky_text: args.text.normalize('NFC'),
+      sticky_color: colorCheck.value,
+      width: 220,
+      height: 200,
+      is_binder: false,
+      is_bold: false,
+      is_exam_sheet: false,
+    },
   };
+}
 
-  const pages: CreateItemPageInput[] = [];
+export function validateUpdateItemInput(
+  args: Record<string, unknown>,
+  itemType: string
+):
+  | {
+      ok: true;
+      itemId: string;
+      expectedUpdatedAt?: string;
+      patch: {
+        title?: string;
+        sticky_text?: string;
+        sticky_color?: string;
+      };
+    }
+  | { ok: false; error: string } {
+  if (!isValidUuid(args.item_id)) {
+    return { ok: false, error: 'Tham số item_id không phải UUID hợp lệ.' };
+  }
 
-  if (itemType === 'sticky_note') {
-    const stickyText =
-      typeof args.sticky_text === 'string'
-        ? args.sticky_text.slice(0, 50000)
-        : contentStr ?? '';
-    row.sticky_text = stickyText;
-    row.sticky_color =
-      typeof args.sticky_color === 'string' ? args.sticky_color.slice(0, 64) : '#FEF08A';
-    if (
-      args.text_align === 'left' ||
-      args.text_align === 'center' ||
-      args.text_align === 'right'
-    ) {
-      row.text_align = args.text_align;
+  const patch: {
+    title?: string;
+    sticky_text?: string;
+    sticky_color?: string;
+  } = {};
+
+  if (args.title !== undefined) {
+    if (typeof args.title !== 'string' || args.title.trim().length === 0) {
+      return { ok: false, error: 'Tham số title không được để trống.' };
     }
-    row.is_bold = Boolean(args.is_bold);
-  } else if (itemType === 'code_block') {
-    const snippet =
-      typeof args.code_snippet === 'string'
-        ? args.code_snippet.slice(0, 50000)
-        : contentStr ?? '';
-    row.sticky_text = snippet;
-    row.color_theme =
-      typeof args.code_language === 'string' && args.code_language.trim()
-        ? args.code_language.trim().slice(0, 40)
-        : row.color_theme || 'javascript';
-  } else if (itemType === 'mind_map') {
-    row.sticky_color =
-      typeof args.mind_map_color === 'string'
-        ? args.mind_map_color.slice(0, 64)
-        : typeof args.sticky_color === 'string'
-        ? args.sticky_color.slice(0, 64)
-        : '#16A34A';
-    if (args.mind_map_parent_id !== undefined && args.mind_map_parent_id !== null) {
-      if (!isValidUuid(args.mind_map_parent_id)) {
-        return { ok: false, error: 'Tham số mind_map_parent_id không phải UUID hợp lệ.' };
-      }
-      row.source_documents = { parentId: args.mind_map_parent_id.trim() };
-    }
-  } else if (itemType === 'exam_sheet') {
-    const rawExam = args.exam_data;
-    if (!rawExam || typeof rawExam !== 'object' || Array.isArray(rawExam)) {
-      return { ok: false, error: 'Vật thể exam_sheet yêu cầu tham số exam_data hợp lệ.' };
-    }
-    const examObj = rawExam as Record<string, unknown>;
-    if (!Array.isArray(examObj.questions) || examObj.questions.length === 0) {
-      return { ok: false, error: 'exam_data.questions phải là mảng có ít nhất 1 câu hỏi.' };
-    }
-    if (examObj.questions.length > 100) {
-      return { ok: false, error: 'exam_data.questions tối đa 100 câu hỏi.' };
-    }
-    const normalizedQuestions = examObj.questions.map((q, idx) => {
-      const qObj = (q && typeof q === 'object' ? q : {}) as Record<string, unknown>;
-      const options = Array.isArray(qObj.options)
-        ? qObj.options.map((opt) => String(opt))
-        : [];
-      const correctAnswer =
-        typeof qObj.correctAnswer === 'number' && Number.isInteger(qObj.correctAnswer)
-          ? qObj.correctAnswer
-          : 0;
+    if (args.title.trim().length > MAX_ITEM_TITLE_CHARS) {
       return {
-        id: typeof qObj.id === 'string' && qObj.id ? qObj.id : `q-${idx + 1}`,
-        question: typeof qObj.question === 'string' ? qObj.question : '',
-        options,
-        correctAnswer,
-        explanation: typeof qObj.explanation === 'string' ? qObj.explanation : undefined,
-        type:
-          qObj.type === 'mcq' || qObj.type === 'true_false' || qObj.type === 'short_answer'
-            ? qObj.type
-            : 'mcq',
+        ok: false,
+        error: `Tiêu đề tối đa ${MAX_ITEM_TITLE_CHARS} ký tự.`,
       };
-    });
-    row.exam_data = {
-      timeLimitMinutes:
-        typeof examObj.timeLimitMinutes === 'number' && examObj.timeLimitMinutes > 0
-          ? Math.min(300, Math.round(examObj.timeLimitMinutes))
-          : 15,
-      questions: normalizedQuestions,
-      userAnswers: {},
-      totalQuestions: normalizedQuestions.length,
-      teacherNote: typeof examObj.teacherNote === 'string' ? examObj.teacherNote : undefined,
-    };
-  } else if (itemType === 'spreadsheet') {
-    const rawSheet = args.spreadsheet_data;
-    if (!rawSheet || typeof rawSheet !== 'object' || Array.isArray(rawSheet)) {
-      return { ok: false, error: 'Vật thể spreadsheet yêu cầu tham số spreadsheet_data hợp lệ.' };
     }
-    row.exam_data = rawSheet;
-  } else if (itemType === 'presentation') {
-    const rawPres = args.presentation_data;
-    if (!rawPres || typeof rawPres !== 'object' || Array.isArray(rawPres)) {
-      return { ok: false, error: 'Vật thể presentation yêu cầu tham số presentation_data hợp lệ.' };
-    }
-    const presObj = rawPres as Record<string, unknown>;
-    if (!Array.isArray(presObj.slides) || presObj.slides.length === 0) {
-      return { ok: false, error: 'presentation_data.slides phải có ít nhất 1 slide.' };
-    }
-    const normalizedSlides = presObj.slides.slice(0, 50).map((s, idx) => {
-      const sObj = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>;
+    patch.title = args.title.trim().normalize('NFC');
+  }
+
+  if (args.sticky_text !== undefined) {
+    if (itemType !== 'sticky_note') {
       return {
-        id: typeof sObj.id === 'string' && sObj.id ? sObj.id : `slide-${idx + 1}`,
-        slideNumber:
-          typeof sObj.slideNumber === 'number' && Number.isInteger(sObj.slideNumber)
-            ? sObj.slideNumber
-            : idx + 1,
-        title: typeof sObj.title === 'string' ? sObj.title : `Slide ${idx + 1}`,
-        body: typeof sObj.body === 'string' ? sObj.body : '',
-        notes: typeof sObj.notes === 'string' ? sObj.notes : undefined,
-        image: typeof sObj.image === 'string' ? sObj.image : undefined,
+        ok: false,
+        error: `Không thể sửa sticky_text cho vật thể loại '${itemType}' (chỉ hỗ trợ sticky_note).`,
       };
-    });
-    row.exam_data = {
-      slides: normalizedSlides,
-      currentSlideIndex: 0,
+    }
+    if (typeof args.sticky_text !== 'string') {
+      return { ok: false, error: 'Tham số sticky_text phải là chuỗi.' };
+    }
+    if (args.sticky_text.length > MAX_STICKY_TEXT_CHARS) {
+      return {
+        ok: false,
+        error: `Nội dung sticky_text tối đa ${MAX_STICKY_TEXT_CHARS} ký tự.`,
+      };
+    }
+    patch.sticky_text = args.sticky_text.normalize('NFC');
+  }
+
+  if (args.sticky_color !== undefined) {
+    if (itemType !== 'sticky_note') {
+      return {
+        ok: false,
+        error: `Không thể sửa sticky_color cho vật thể loại '${itemType}' (chỉ hỗ trợ sticky_note).`,
+      };
+    }
+    const colorCheck = validateStickyColor(args.sticky_color);
+    if (!colorCheck.ok) return colorCheck;
+    patch.sticky_color = colorCheck.value;
+  }
+
+  if (Object.keys(patch).length === 0) {
+    return {
+      ok: false,
+      error: 'Cần cung cấp ít nhất một trường để cập nhật (title, sticky_text hoặc sticky_color).',
     };
-    row.page_count = normalizedSlides.length;
-  } else if (itemType === 'sticker') {
-    const rawSticker = args.sticker_data;
-    if (!rawSticker || typeof rawSticker !== 'object' || Array.isArray(rawSticker)) {
-      return { ok: false, error: 'Vật thể sticker yêu cầu tham số sticker_data hợp lệ.' };
+  }
+
+  let expectedUpdatedAt: string | undefined;
+  if (args.expected_updated_at !== undefined && args.expected_updated_at !== null) {
+    if (typeof args.expected_updated_at !== 'string' || !args.expected_updated_at.trim()) {
+      return { ok: false, error: 'Tham số expected_updated_at không hợp lệ.' };
     }
-    row.exam_data = rawSticker;
-  } else if (itemType === 'voice_note') {
-    const rawVoice = args.voice_note_data;
-    if (!rawVoice || typeof rawVoice !== 'object' || Array.isArray(rawVoice)) {
-      return { ok: false, error: 'Vật thể voice_note yêu cầu tham số voice_note_data hợp lệ.' };
-    }
-    row.exam_data = rawVoice;
-  } else {
-    // paper, book, roadmap
-    if (Array.isArray(args.pages) && args.pages.length > 0) {
-      if (args.pages.length > 50) {
-        return { ok: false, error: 'Số trang tối đa khi tạo qua MCP là 50 trang.' };
-      }
-      args.pages.forEach((p, idx) => {
-        const pObj = (p && typeof p === 'object' ? p : {}) as Record<string, unknown>;
-        pages.push({
-          page_number: idx + 1,
-          title: typeof pObj.title === 'string' ? pObj.title.slice(0, 200) : null,
-          content: typeof pObj.content === 'string' ? pObj.content.slice(0, 50000) : '',
-        });
-      });
-    } else {
-      pages.push({
-        page_number: 1,
-        title,
-        content: contentStr ?? '',
-      });
-    }
-    row.page_count = pages.length;
+    expectedUpdatedAt = args.expected_updated_at.trim();
   }
 
   return {
     ok: true,
-    spaceId: spaceId.trim(),
-    payload: { row, pages },
+    itemId: args.item_id.trim(),
+    expectedUpdatedAt,
+    patch,
   };
+}
+
+export function validateMoveItemInput(
+  args: Record<string, unknown>
+):
+  | {
+      ok: true;
+      itemId: string;
+      expectedUpdatedAt?: string;
+      patch: {
+        x: number;
+        y: number;
+        rotation?: number;
+      };
+    }
+  | { ok: false; error: string } {
+  if (!isValidUuid(args.item_id)) {
+    return { ok: false, error: 'Tham số item_id không phải UUID hợp lệ.' };
+  }
+  if (args.x === undefined || args.y === undefined) {
+    return { ok: false, error: 'Tham số x và y là bắt buộc.' };
+  }
+
+  const xCheck = clampFiniteNumber(args.x, 0, DESK_COORD_MIN, DESK_COORD_MAX, 'x');
+  if (!xCheck.ok) return xCheck;
+
+  const yCheck = clampFiniteNumber(args.y, 0, DESK_COORD_MIN, DESK_COORD_MAX, 'y');
+  if (!yCheck.ok) return yCheck;
+
+  const patch: { x: number; y: number; rotation?: number } = {
+    x: xCheck.value,
+    y: yCheck.value,
+  };
+
+  if (args.rotation !== undefined && args.rotation !== null) {
+    const rotCheck = clampFiniteNumber(args.rotation, 0, -180, 180, 'rotation');
+    if (!rotCheck.ok) return rotCheck;
+    patch.rotation = rotCheck.value;
+  }
+
+  let expectedUpdatedAt: string | undefined;
+  if (args.expected_updated_at !== undefined && args.expected_updated_at !== null) {
+    if (typeof args.expected_updated_at !== 'string' || !args.expected_updated_at.trim()) {
+      return { ok: false, error: 'Tham số expected_updated_at không hợp lệ.' };
+    }
+    expectedUpdatedAt = args.expected_updated_at.trim();
+  }
+
+  return {
+    ok: true,
+    itemId: args.item_id.trim(),
+    expectedUpdatedAt,
+    patch,
+  };
+}
+
+export function isTimestampMatch(expectedIso: string, actualIso?: string | null): boolean {
+  if (!actualIso) return false;
+  const expectedMs = Date.parse(expectedIso);
+  const actualMs = Date.parse(actualIso);
+  if (Number.isNaN(expectedMs) || Number.isNaN(actualMs)) {
+    return expectedIso === actualIso;
+  }
+  return expectedMs === actualMs;
 }

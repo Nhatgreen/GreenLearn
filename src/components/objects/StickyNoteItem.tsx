@@ -43,6 +43,7 @@ export function StickyNoteItemComponent({ item, isSelected }: StickyNoteItemProp
     updateStickyNoteText,
     updateStickyNoteColor,
     updateStickyNoteTextAlign,
+    externalHighlightIds,
     updateStickyNoteIsBold,
     updateItemTitle,
     addStickyNote
@@ -716,6 +717,8 @@ Trả lời trực tiếp, ngắn gọn, súc tích, dễ hiểu nhất (tối �
     );
   };
 
+  const isExternallyHighlighted = externalHighlightIds?.includes(item.id) ?? false;
+
   return (
     <div
       ref={noteRef}
@@ -728,7 +731,11 @@ Trả lời trực tiếp, ngắn gọn, súc tích, dễ hiểu nhất (tối �
         transition: isDragging ? 'none' : 'box-shadow 0.2s, height 0.2s ease-out',
       }}
       className={`absolute select-none group cursor-default rounded-sm ${
-        isSelected ? 'ring-2 ring-slate-900 shadow-xl' : ''
+        isSelected
+          ? 'ring-2 ring-slate-900 shadow-xl'
+          : isExternallyHighlighted
+          ? 'ring-2 ring-[#16A34A] ring-offset-2 shadow-lg animate-pulse'
+          : ''
       }`}
       onClick={(e) => {
         e.stopPropagation();

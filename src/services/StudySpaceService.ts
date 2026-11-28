@@ -85,6 +85,7 @@ export function rowToDeskItem(row: DeskDocumentRow, pages: PageContent[] = []): 
     spreadsheetData: row.item_type === 'spreadsheet' && row.exam_data ? (row.exam_data as any) : undefined,
     presentationData: row.item_type === 'presentation' && row.exam_data ? (row.exam_data as any) : undefined,
     voiceNoteData: row.item_type === 'voice_note' && row.exam_data ? (row.exam_data as any) : undefined,
+    updatedAt: row.updated_at || undefined,
   };
 }
 

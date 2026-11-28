@@ -22,6 +22,7 @@ interface ApiTokenRow {
   id: string;
   name: string;
   last4: string;
+  can_write: boolean;
   created_at: string;
   expires_at: string;
   last_used_at: string | null;
@@ -74,6 +75,7 @@ export function AntigravityMcpSettings() {
   const [tokens, setTokens] = useState<ApiTokenRow[]>([]);
   const [isLoadingTokens, setIsLoadingTokens] = useState(false);
   const [tokenName, setTokenName] = useState('');
+  const [allowWrite, setAllowWrite] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -81,6 +83,7 @@ export function AntigravityMcpSettings() {
   const [createdToken, setCreatedToken] = useState<{
     token: string;
     expiresAt: string;
+    canWrite: boolean;
   } | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -96,7 +99,7 @@ export function AntigravityMcpSettings() {
     try {
       const { data, error } = await supabase
         .from('api_tokens')
-        .select('id, name, last4, created_at, expires_at, last_used_at, revoked_at')
+        .select('id, name, last4, can_write, created_at, expires_at, last_used_at, revoked_at')
         .order('created_at', { ascending: false });
 
       if (error) {
@@ -128,6 +131,7 @@ export function AntigravityMcpSettings() {
       const trimmed = tokenName.trim();
       const { data, error } = await supabase.rpc('create_api_token', {
         p_name: trimmed || 'Antigravity',
+        p_can_write: allowWrite,
       });
 
       if (error) {
@@ -140,9 +144,11 @@ export function AntigravityMcpSettings() {
         setCreatedToken({
           token: row.token,
           expiresAt: row.expires_at,
+          canWrite: Boolean(row.can_write ?? allowWrite),
         });
         setCopied(false);
         setTokenName('');
+        setAllowWrite(false);
         await loadTokens();
       }
     } catch (err: any) {
@@ -203,7 +209,7 @@ export function AntigravityMcpSettings() {
           <h3 className="text-sm font-bold text-slate-900">Kết nối Antigravity</h3>
         </div>
         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-green-50 text-[#166534] border border-green-200">
-          MCP Chỉ đọc
+          MCP Đọc &amp; Ghi
         </span>
       </div>
 
@@ -214,7 +220,7 @@ export function AntigravityMcpSettings() {
       ) : (
         <>
           <p className="text-xs text-slate-500 leading-relaxed">
-            Cho phép Antigravity đọc danh sách bàn học, ghi chú và tài liệu của bạn qua giao thức MCP (chỉ đọc, tối đa 5 token hoạt động, hết hạn sau 90 ngày).
+            Cho phép Antigravity đọc bàn học hoặc tạo/sửa ghi chú dán trên bàn học của bạn qua giao thức MCP (tối đa 5 token hoạt động, hết hạn sau 90 ngày).
           </p>
 
           {/* Tải script kết nối & 3 bước hướng dẫn */}
@@ -253,27 +259,60 @@ export function AntigravityMcpSettings() {
           </div>
 
           {/* Form tạo token mới */}
-          <form onSubmit={handleCreateToken} className="flex flex-col sm:flex-row gap-2.5">
-            <input
-              type="text"
-              value={tokenName}
-              onChange={(e) => setTokenName(e.target.value)}
-              maxLength={60}
-              placeholder="Tên token (tùy chọn, mặc định: Antigravity)"
-              className="flex-1 px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#16A34A]/20 focus:border-[#16A34A] transition-all"
-            />
-            <button
-              type="submit"
-              disabled={isCreating}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold rounded-xl shadow-xs transition-all disabled:opacity-50 cursor-pointer active:scale-95 flex-shrink-0"
-            >
-              {isCreating ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Plus className="w-3.5 h-3.5" />
+          <form onSubmit={handleCreateToken} className="space-y-2.5">
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                type="text"
+                value={tokenName}
+                onChange={(e) => setTokenName(e.target.value)}
+                maxLength={60}
+                placeholder="Tên token (tùy chọn, mặc định: Antigravity)"
+                className="flex-1 px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#16A34A]/20 focus:border-[#16A34A] transition-all"
+              />
+              <button
+                type="submit"
+                disabled={isCreating}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold rounded-xl shadow-xs transition-all disabled:opacity-50 cursor-pointer active:scale-95 flex-shrink-0"
+              >
+                {isCreating ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Plus className="w-3.5 h-3.5" />
+                )}
+                <span>Tạo token</span>
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-1.5 px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200">
+              <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
+                <span className="text-xs font-semibold text-slate-800">
+                  Cho phép chỉnh sửa (tạo &amp; sửa ghi chú trên bàn học của bạn)
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={allowWrite}
+                  onClick={() => setAllowWrite((v) => !v)}
+                  className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    allowWrite ? 'bg-[#16A34A]' : 'bg-slate-300'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                      allowWrite ? 'translate-x-4.5' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </label>
+              {allowWrite && (
+                <p className="text-[11px] text-amber-700 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+                  <span>
+                    Token có quyền ghi chỉ dùng cho bàn học của riêng bạn. Hãy thu hồi ngay nếu nghi ngờ lộ token.
+                  </span>
+                </p>
               )}
-              <span>Tạo token</span>
-            </button>
+            </div>
           </form>
 
           {errorMsg && (
@@ -319,6 +358,15 @@ export function AntigravityMcpSettings() {
                             className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${st.badgeClass}`}
                           >
                             {st.label}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                              item.can_write
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : 'bg-slate-50 text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            {item.can_write ? 'Được chỉnh sửa' : 'Chỉ đọc'}
                           </span>
                         </div>
                         <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-slate-500">
@@ -370,7 +418,7 @@ export function AntigravityMcpSettings() {
                   <div>
                     <h4 className="text-sm font-bold text-slate-900">Token kết nối đã sẵn sàng</h4>
                     <p className="text-[11px] text-slate-500">
-                      Hết hạn: {formatDateVi(createdToken.expiresAt)}
+                      Quyền: {createdToken.canWrite ? 'Được chỉnh sửa' : 'Chỉ đọc'} · Hết hạn: {formatDateVi(createdToken.expiresAt)}
                     </p>
                   </div>
                 </div>

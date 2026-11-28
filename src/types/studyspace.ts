@@ -123,6 +123,7 @@ export interface DeskItem {
   spreadsheetData?: SpreadsheetData;
   presentationData?: PresentationData;
   voiceNoteData?: VoiceNoteData;
+  updatedAt?: string;
 }
 
 export interface IntelineThread {

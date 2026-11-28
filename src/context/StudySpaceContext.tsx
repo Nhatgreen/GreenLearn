@@ -10,6 +10,12 @@ import { OfflineQueue } from '@/services/OfflineQueue';
 import { activeStrokeStore } from '@/lib/activeStrokeStore';
 import { useRealtimeMultiplayer, PeerUser, DeskAction, VoiceSignal } from '@/hooks/useRealtimeMultiplayer';
 import { useWebRtcVoiceChat } from '@/hooks/useWebRtcVoiceChat';
+import {
+  useDeskRealtimeSync,
+  computeChangedDeskItems,
+  markDeskItemsSaved,
+  getDeskItemFingerprint,
+} from '@/hooks/useDeskRealtimeSync';
 
 export interface CreationPlacementTemplate {
   itemType?: import('@/types/studyspace').ItemType;
@@ -156,6 +162,7 @@ interface StudySpaceContextType {
   resetExam: (itemId: string) => void;
   saveStatus?: 'idle' | 'saving' | 'saved' | 'error';
   saveCurrentSpaceImmediately: () => Promise<boolean>;
+  externalHighlightIds: string[];
   // Multiplayer Realtime Synchronized State
   multiplayerPeers: PeerUser[];
   isMultiplayerConnected: boolean;
@@ -238,6 +245,10 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   const [isLoaded, setIsLoaded] = useState(false);
   const [transform, setTransform] = useState<CanvasTransform>(DEFAULT_TRANSFORM);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const selectedItemIdRef = useRef<string | null>(null);
+  selectedItemIdRef.current = selectedItemId;
+  const savedItemFingerprintsRef = useRef<Map<string, Map<string, string>>>(new Map());
+  const [externalHighlightIds, setExternalHighlightIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [isPanLocked, setIsPanLocked] = useState(false);
   const [maxZIndex, setMaxZIndex] = useState(20);
@@ -1029,14 +1040,22 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     if (status === 'authenticated' && user?.id) {
       setSaveStatus('saving');
       try {
+        const changedItems = computeChangedDeskItems(
+          curSpace.items,
+          savedItemFingerprintsRef.current,
+          curSpace.id
+        );
         await Promise.all([
           StudySpaceService.saveSpace(curSpace, user.id),
-          StudySpaceService.upsertItems(curSpace.id, curSpace.items),
+          changedItems.length > 0
+            ? StudySpaceService.upsertItems(curSpace.id, changedItems)
+            : Promise.resolve(),
           curSpace.threads && curSpace.threads.length > 0 
             ? StudySpaceService.saveThreads(curSpace.id, curSpace.threads) 
             : Promise.resolve(),
           StudySpaceService.saveStrokes(curSpace.id, strokes, user.id)
         ]);
+        markDeskItemsSaved(curSpace.items, savedItemFingerprintsRef.current, curSpace.id);
         setSaveStatus('saved');
         setTimeout(() => setSaveStatus('idle'), 2500);
         return true;
@@ -1063,6 +1082,59 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   }, [spaces, strokes, saveCurrentSpaceImmediately, isLoaded]);
 
   const activeSpace = spaces.find(s => s.id === activeSpaceId) || spaces[0];
+
+  const triggerExternalHighlight = useCallback((itemId: string) => {
+    setExternalHighlightIds((prev) => (prev.includes(itemId) ? prev : [...prev, itemId]));
+    setTimeout(() => {
+      setExternalHighlightIds((prev) => prev.filter((id) => id !== itemId));
+    }, 2500);
+  }, []);
+
+  useDeskRealtimeSync({
+    enabled: isLoaded && status === 'authenticated' && Boolean(user?.id),
+    spaceId: activeSpaceId,
+    selectedItemIdRef,
+    getExistingItem: (itemId) => {
+      const cur = spacesRef.current.find((s) => s.id === activeSpaceId);
+      return cur?.items.find((it) => it.id === itemId);
+    },
+    onRemoteUpsert: (remoteItem) => {
+      let spaceMap = savedItemFingerprintsRef.current.get(activeSpaceId);
+      if (!spaceMap) {
+        spaceMap = new Map<string, string>();
+        savedItemFingerprintsRef.current.set(activeSpaceId, spaceMap);
+      }
+      spaceMap.set(remoteItem.id, getDeskItemFingerprint(remoteItem, activeSpaceId));
+
+      setSpaces((prev) =>
+        prev.map((s) => {
+          if (s.id !== activeSpaceId) return s;
+          const exists = s.items.some((it) => it.id === remoteItem.id);
+          return {
+            ...s,
+            items: exists
+              ? s.items.map((it) => (it.id === remoteItem.id ? remoteItem : it))
+              : [...s.items, remoteItem],
+          };
+        })
+      );
+      setMaxZIndex((prev) => Math.max(prev, remoteItem.zIndex || 0));
+      triggerExternalHighlight(remoteItem.id);
+    },
+    onRemoteDelete: (itemId) => {
+      const spaceMap = savedItemFingerprintsRef.current.get(activeSpaceId);
+      if (spaceMap) {
+        spaceMap.delete(itemId);
+      }
+      setSpaces((prev) =>
+        prev.map((s) =>
+          s.id === activeSpaceId
+            ? { ...s, items: s.items.filter((it) => it.id !== itemId) }
+            : s
+        )
+      );
+    },
+  });
 
   const switchSpace = (spaceId: string) => {
     if (spaces.some(s => s.id === spaceId)) {
@@ -3003,6 +3075,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
         isViewer,
         saveStatus,
         saveCurrentSpaceImmediately,
+        externalHighlightIds,
         // WebRTC Voice Chat State & Controls
         isMicOn: voiceChat.isMicOn,
         isMuted: voiceChat.isMuted,

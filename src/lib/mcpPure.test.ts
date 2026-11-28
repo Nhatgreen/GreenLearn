@@ -7,8 +7,12 @@ import {
   negotiateProtocolVersion,
   mapRowToMcpDeskItem,
   enforceDeskPayloadBudget,
-  computeNextDeskPosition,
-  validateCreateItemInput,
+  computeNextStickyPosition,
+  validateStickyColor,
+  validateAddStickyNoteInput,
+  validateUpdateItemInput,
+  validateMoveItemInput,
+  isTimestampMatch,
   DeskDocumentRowLike,
 } from '../../supabase/functions/mcp/pure';
 
@@ -123,93 +127,108 @@ describe('MCP pure helpers', () => {
     expect(byteCapped.truncated).toBe(true);
   });
 
-  it('computes next desk position and z_index cleanly', () => {
-    expect(computeNextDeskPosition([])).toEqual({ nextX: 120, nextY: 120, nextZIndex: 1 });
+  it('computes next sticky position and z_index cleanly', () => {
+    expect(computeNextStickyPosition([])).toEqual({ nextX: 120, nextY: 120, nextZIndex: 1 });
     expect(
-      computeNextDeskPosition([
+      computeNextStickyPosition([
         { x: 120, y: 120, z_index: 3 },
-        { x: 440, y: 120, z_index: 7 },
+        { x: 380, y: 120, z_index: 7 },
       ])
-    ).toEqual({ nextX: 760, nextY: 120, nextZIndex: 8 });
+    ).toEqual({ nextX: 640, nextY: 120, nextZIndex: 8 });
   });
 
-  it('validates create_item inputs across item types', () => {
+  it('validates sticky colors against app palette', () => {
+    expect(validateStickyColor(undefined)).toEqual({ ok: true, value: '#fef08a' });
+    expect(validateStickyColor('#BBF7D0')).toEqual({ ok: true, value: '#bbf7d0' });
+    expect(validateStickyColor('#ff0000').ok).toBe(false);
+    expect(validateStickyColor(123).ok).toBe(false);
+  });
+
+  it('validates add_sticky_note inputs strictly', () => {
     const spaceId = '550e8400-e29b-41d4-a716-446655440001';
 
-    const badSpace = validateCreateItemInput({
-      space_id: 'bad',
-      item_type: 'sticky_note',
-      title: 'Test',
-    });
-    expect(badSpace.ok).toBe(false);
+    expect(
+      validateAddStickyNoteInput(
+        { space_id: 'bad', text: 'Hi' },
+        { nextX: 120, nextY: 120, nextZIndex: 1 }
+      ).ok
+    ).toBe(false);
 
-    const sticky = validateCreateItemInput(
+    expect(
+      validateAddStickyNoteInput(
+        { space_id: spaceId, text: '   ' },
+        { nextX: 120, nextY: 120, nextZIndex: 1 }
+      ).ok
+    ).toBe(false);
+
+    expect(
+      validateAddStickyNoteInput(
+        { space_id: spaceId, text: 'a'.repeat(2001) },
+        { nextX: 120, nextY: 120, nextZIndex: 1 }
+      ).ok
+    ).toBe(false);
+
+    expect(
+      validateAddStickyNoteInput(
+        { space_id: spaceId, text: 'Hi', x: 99999 },
+        { nextX: 120, nextY: 120, nextZIndex: 1 }
+      ).ok
+    ).toBe(false);
+
+    const ok = validateAddStickyNoteInput(
       {
         space_id: spaceId,
-        item_type: 'sticky_note',
-        title: 'Ghi chú ôn tập',
-        content: 'Nhớ công thức đạo hàm',
-        sticky_color: '#BBF7D0',
-        is_bold: true,
+        text: 'Nhớ ôn đạo hàm',
+        color: '#BBF7D0',
       },
-      { nextX: 440, nextY: 120, nextZIndex: 5 }
+      { nextX: 380, nextY: 120, nextZIndex: 5 }
     );
-    expect(sticky.ok).toBe(true);
-    if (sticky.ok) {
-      expect(sticky.payload.row.x).toBe(440);
-      expect(sticky.payload.row.z_index).toBe(5);
-      expect(sticky.payload.row.sticky_text).toBe('Nhớ công thức đạo hàm');
-      expect(sticky.payload.row.sticky_color).toBe('#BBF7D0');
-      expect(sticky.payload.row.is_bold).toBe(true);
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.row.title).toBe('Ghi chú');
+      expect(ok.row.width).toBe(220);
+      expect(ok.row.height).toBe(200);
+      expect(ok.row.sticky_color).toBe('#bbf7d0');
+      expect(ok.row.x).toBe(380);
+      expect(ok.row.z_index).toBe(5);
     }
+  });
 
-    const code = validateCreateItemInput({
-      space_id: spaceId,
-      item_type: 'code_block',
-      title: 'Binary Search',
-      code_language: 'python',
-      content: 'def bs(a, x): pass',
-    });
-    expect(code.ok).toBe(true);
-    if (code.ok) {
-      expect(code.payload.row.color_theme).toBe('python');
-      expect(code.payload.row.sticky_text).toBe('def bs(a, x): pass');
-    }
+  it('validates update_item and move_item inputs and timestamp matching', () => {
+    const itemId = '550e8400-e29b-41d4-a716-446655440002';
 
-    const book = validateCreateItemInput({
-      space_id: spaceId,
-      item_type: 'book',
-      title: 'Giải tích 1',
-      pages: [
-        { title: 'Chương 1', content: 'Giới hạn hàm số' },
-        { title: 'Chương 2', content: 'Đạo hàm' },
-      ],
-    });
-    expect(book.ok).toBe(true);
-    if (book.ok) {
-      expect(book.payload.row.page_count).toBe(2);
-      expect(book.payload.pages).toHaveLength(2);
-      expect(book.payload.pages[1].page_number).toBe(2);
-    }
+    expect(validateUpdateItemInput({ item_id: itemId }, 'sticky_note').ok).toBe(false);
+    expect(
+      validateUpdateItemInput({ item_id: itemId, sticky_text: 'abc' }, 'book').ok
+    ).toBe(false);
+    expect(
+      validateUpdateItemInput({ item_id: itemId, title: 'a'.repeat(101) }, 'book').ok
+    ).toBe(false);
 
-    const exam = validateCreateItemInput({
-      space_id: spaceId,
-      item_type: 'exam_sheet',
-      title: 'Đề kiểm tra nhanh',
-      exam_data: {
-        questions: [
-          {
-            question: '1 + 1 = ?',
-            options: ['1', '2', '3', '4'],
-            correctAnswer: 1,
-          },
-        ],
+    const up = validateUpdateItemInput(
+      {
+        item_id: itemId,
+        sticky_text: 'Đã cập nhật',
+        sticky_color: '#bae6fd',
+        expected_updated_at: '2026-11-28T10:00:00.000Z',
       },
-    });
-    expect(exam.ok).toBe(true);
-    if (exam.ok) {
-      expect(exam.payload.row.is_exam_sheet).toBe(true);
-      expect((exam.payload.row.exam_data as any).totalQuestions).toBe(1);
+      'sticky_note'
+    );
+    expect(up.ok).toBe(true);
+    if (up.ok) {
+      expect(up.patch.sticky_color).toBe('#bae6fd');
+      expect(up.expectedUpdatedAt).toBe('2026-11-28T10:00:00.000Z');
     }
+
+    const mv = validateMoveItemInput({ item_id: itemId, x: -500, y: 300, rotation: 15 });
+    expect(mv.ok).toBe(true);
+    expect(validateMoveItemInput({ item_id: itemId, x: 0, y: 0, rotation: 360 }).ok).toBe(false);
+
+    expect(
+      isTimestampMatch('2026-11-28T10:00:00.000Z', '2026-11-28T10:00:00+00:00')
+    ).toBe(true);
+    expect(
+      isTimestampMatch('2026-11-28T10:00:00.000Z', '2026-11-28T10:00:01.000Z')
+    ).toBe(false);
   });
 });

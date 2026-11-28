@@ -4,6 +4,18 @@
 
 ---
 
+## 2026-11-28 23:23 — uncommitted (Hoàn Thiện Giai Đoạn 2 MCP Write & Realtime Desk Sync)
+- **Task:** Triển khai đầy đủ Giai đoạn 2 của MCP GreenLearn: phân quyền token `can_write`, 3 tool ghi an toàn (`add_sticky_note`, `update_item`, `move_item`) với khóa lạc quan nguyên tử `expected_updated_at`, giao diện tạo token có quyền ghi, và đồng bộ thời gian thực `postgres_changes` trên bàn học.
+- **Changed:**
+  - `supabase/migrations/0020_mcp_write.sql`: Thêm `api_tokens.can_write`, cập nhật `create_api_token(p_name, p_can_write)`, đảm bảo trigger `on_desk_documents_updated`, bổ sung `document_pages` vào `supabase_realtime`.
+  - `src/types/database.types.ts` & `src/types/studyspace.ts`: Cập nhật `can_write` và `DeskItem.updatedAt`.
+  - `supabase/functions/mcp/pure.ts` & `index.ts`: Thay `create_item` bằng 3 tool `add_sticky_note`, `update_item`, `move_item`; kiểm tra `can_write`, `owner_id`, `consume_rate_limit` (60/phút), kiểm tra `expected_updated_at` nguyên tử trong `UPDATE ... WHERE updated_at = ?`.
+  - `src/components/profile/AntigravityMcpSettings.tsx`: Thêm công tắc "Cho phép chỉnh sửa" (mặc định tắt) và nhãn "Chỉ đọc" / "Được chỉnh sửa".
+  - `src/hooks/useDeskRealtimeSync.ts`, `src/services/StudySpaceService.ts`, `src/context/StudySpaceContext.tsx`, `src/components/objects/StickyNoteItem.tsx`: Subscribe `postgres_changes` trên `desk_documents`, chống echo, chỉ `upsertItems` các vật đã thay đổi, làm nổi viền xanh 2.5s khi vật được cập nhật từ bên ngoài.
+  - `src/lib/mcpPure.test.ts`, `src/hooks/useDeskRealtimeSync.test.ts`: Bổ sung unit tests.
+- **Verified by:** `npx tsc --noEmit` (pass), `pnpm test` (40/40 files, 193/193 tests pass), `pnpm run docs:index` (320 symbols), `pnpm run docs:check` (pass).
+- **Open follow-ups:** Chờ Sếp chạy migration `0020_mcp_write.sql` và deploy `mcp` (`--no-verify-jwt`).
+
 ## 2026-11-28 23:09 — uncommitted (Bổ Sung MCP Tool `create_item` Tạo Vật Thể Trên Bàn Học)
 - **Task:** Thêm tool `create_item` vào MCP server (`supabase/functions/mcp`) để Antigravity có thể tạo vật thể mới trực tiếp trên bàn học GreenLearn.
 - **Changed:**

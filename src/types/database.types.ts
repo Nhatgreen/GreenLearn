@@ -322,6 +322,7 @@ export interface Database {
           user_id: string
           name: string
           last4: string
+          can_write: boolean
           created_at: string
           expires_at: string
           last_used_at: string | null
@@ -333,6 +334,7 @@ export interface Database {
           name?: string
           token_hash: string
           last4: string
+          can_write?: boolean
           created_at?: string
           expires_at?: string
           last_used_at?: string | null
@@ -343,6 +345,7 @@ export interface Database {
           user_id?: string
           name?: string
           last4?: string
+          can_write?: boolean
           expires_at?: string
           last_used_at?: string | null
           revoked_at?: string | null
@@ -353,11 +356,13 @@ export interface Database {
       create_api_token: {
         Args: {
           p_name?: string
+          p_can_write?: boolean
         }
         Returns: {
           id: string
           token: string
           expires_at: string
+          can_write: boolean
         }[]
       }
       revoke_api_token: {
