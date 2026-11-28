@@ -4,6 +4,8 @@ import {
   computeChangedDeskItems,
   markDeskItemsSaved,
   isDeskItemEquivalent,
+  computeUnchangedPageItemIds,
+  markDeskPagesSaved,
 } from './useDeskRealtimeSync';
 
 const makeNote = (overrides: Partial<DeskItem> = {}): DeskItem => ({
@@ -60,5 +62,28 @@ describe('useDeskRealtimeSync helpers', () => {
     const cNoTs = makeNote({ updatedAt: undefined });
     const dSameFields = makeNote({ updatedAt: '2026-11-28T10:00:01.000Z' });
     expect(isDeskItemEquivalent(cNoTs, dSameFields)).toBe(true);
+  });
+
+  it('skips re-upserting document_pages when only position or page index changes', () => {
+    const spaceId = '550e8400-e29b-41d4-a716-446655440001';
+    const pageSnapshot = new Map<string, Map<string, string>>();
+    const book = makeNote({
+      id: 'book-1',
+      type: 'book',
+      pages: [{ id: 'p1', pageNumber: 1, title: 'Ch1', text: 'Nội dung' }],
+    });
+
+    expect(computeUnchangedPageItemIds([book], pageSnapshot, spaceId).size).toBe(0);
+
+    markDeskPagesSaved([book], pageSnapshot, spaceId);
+    const movedBook = { ...book, x: 500, currentPageIndex: 1 };
+    const skipped = computeUnchangedPageItemIds([movedBook], pageSnapshot, spaceId);
+    expect(skipped.has('book-1')).toBe(true);
+
+    const editedBook = {
+      ...book,
+      pages: [{ id: 'p1', pageNumber: 1, title: 'Ch1', text: 'Nội dung mới' }],
+    };
+    expect(computeUnchangedPageItemIds([editedBook], pageSnapshot, spaceId).has('book-1')).toBe(false);
   });
 });

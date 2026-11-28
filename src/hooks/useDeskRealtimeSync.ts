@@ -44,6 +44,44 @@ export function markDeskItemsSaved(
   snapshotBySpace.set(spaceId, map);
 }
 
+export function getDeskPagesFingerprint(item: DeskItem): string {
+  if (!item.pages || item.pages.length === 0) return '';
+  return item.pages
+    .map((p) => `${p.pageNumber}:${p.title || ''}:${p.text || ''}`)
+    .join('|');
+}
+
+export function computeUnchangedPageItemIds(
+  items: DeskItem[],
+  pageSnapshotBySpace: Map<string, Map<string, string>>,
+  spaceId: string
+): Set<string> {
+  const unchanged = new Set<string>();
+  const prevMap = pageSnapshotBySpace.get(spaceId);
+  if (!prevMap) return unchanged;
+  for (const item of items) {
+    if (!item.pages || item.pages.length === 0) continue;
+    if (prevMap.get(item.id) === getDeskPagesFingerprint(item)) {
+      unchanged.add(item.id);
+    }
+  }
+  return unchanged;
+}
+
+export function markDeskPagesSaved(
+  items: DeskItem[],
+  pageSnapshotBySpace: Map<string, Map<string, string>>,
+  spaceId: string
+): void {
+  const map = new Map<string, string>();
+  for (const item of items) {
+    if (item.pages && item.pages.length > 0) {
+      map.set(item.id, getDeskPagesFingerprint(item));
+    }
+  }
+  pageSnapshotBySpace.set(spaceId, map);
+}
+
 export function isDeskItemEquivalent(a: DeskItem, b: DeskItem): boolean {
   if (a.updatedAt && b.updatedAt && a.updatedAt === b.updatedAt) {
     return true;

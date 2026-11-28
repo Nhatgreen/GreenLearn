@@ -4,6 +4,14 @@
 
 ---
 
+## 2026-11-28 23:53 — uncommitted (Tối Ưu Lưu `document_pages` Theo Batch 25 Trang & Chống Gửi Lại Khi Lật Trang)
+- **Task:** Khắc phục lỗi sách PDF nhiều trang không lưu được `document_pages` lên Supabase, đồng thời tránh nặng khi chỉ kéo sách hoặc lật trang.
+- **Changed:**
+  - `src/services/StudySpaceService.ts`: Lọc bỏ `\u0000` khỏi `title`/`content`, chia nhỏ batch 25 trang/lần khi upsert `document_pages`, bắt lỗi rõ ràng và hỗ trợ `skipPagesForItemIds`.
+  - `src/hooks/useDeskRealtimeSync.ts` & `src/context/StudySpaceContext.tsx`: Theo dõi `savedPageFingerprintsRef` để chỉ gửi `document_pages` khi nội dung trang thực sự thay đổi.
+  - `src/hooks/useDeskRealtimeSync.test.ts`: Bổ sung test kiểm tra `computeUnchangedPageItemIds`.
+- **Verified by:** `npx tsc --noEmit` (pass), `pnpm test` (40/40 files, 194/194 tests pass), `pnpm run docs:index` (323 symbols), `pnpm run docs:check` (pass).
+
 ## 2026-11-28 23:23 — uncommitted (Hoàn Thiện Giai Đoạn 2 MCP Write & Realtime Desk Sync)
 - **Task:** Triển khai đầy đủ Giai đoạn 2 của MCP GreenLearn: phân quyền token `can_write`, 3 tool ghi an toàn (`add_sticky_note`, `update_item`, `move_item`) với khóa lạc quan nguyên tử `expected_updated_at`, giao diện tạo token có quyền ghi, và đồng bộ thời gian thực `postgres_changes` trên bàn học.
 - **Changed:**

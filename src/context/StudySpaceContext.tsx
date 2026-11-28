@@ -15,6 +15,8 @@ import {
   computeChangedDeskItems,
   markDeskItemsSaved,
   getDeskItemFingerprint,
+  computeUnchangedPageItemIds,
+  markDeskPagesSaved,
 } from '@/hooks/useDeskRealtimeSync';
 
 export interface CreationPlacementTemplate {
@@ -248,6 +250,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   const selectedItemIdRef = useRef<string | null>(null);
   selectedItemIdRef.current = selectedItemId;
   const savedItemFingerprintsRef = useRef<Map<string, Map<string, string>>>(new Map());
+  const savedPageFingerprintsRef = useRef<Map<string, Map<string, string>>>(new Map());
   const [externalHighlightIds, setExternalHighlightIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [isPanLocked, setIsPanLocked] = useState(false);
@@ -1045,10 +1048,15 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           savedItemFingerprintsRef.current,
           curSpace.id
         );
+        const skipPagesForItemIds = computeUnchangedPageItemIds(
+          changedItems,
+          savedPageFingerprintsRef.current,
+          curSpace.id
+        );
         await Promise.all([
           StudySpaceService.saveSpace(curSpace, user.id),
           changedItems.length > 0
-            ? StudySpaceService.upsertItems(curSpace.id, changedItems)
+            ? StudySpaceService.upsertItems(curSpace.id, changedItems, { skipPagesForItemIds })
             : Promise.resolve(),
           curSpace.threads && curSpace.threads.length > 0 
             ? StudySpaceService.saveThreads(curSpace.id, curSpace.threads) 
@@ -1056,6 +1064,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           StudySpaceService.saveStrokes(curSpace.id, strokes, user.id)
         ]);
         markDeskItemsSaved(curSpace.items, savedItemFingerprintsRef.current, curSpace.id);
+        markDeskPagesSaved(curSpace.items, savedPageFingerprintsRef.current, curSpace.id);
         setSaveStatus('saved');
         setTimeout(() => setSaveStatus('idle'), 2500);
         return true;

@@ -272,25 +272,43 @@ export class StudySpaceService {
     }
   }
 
-  static async upsertItems(spaceId: string, items: DeskItem[]): Promise<void> {
+  static async upsertItems(
+    spaceId: string,
+    items: DeskItem[],
+    options?: { skipPagesForItemIds?: Set<string> }
+  ): Promise<void> {
     const supabase = getSupabase();
     if (!supabase || !spaceId || items.length === 0) return;
 
     try {
       const rows = items.map(item => deskItemToRow(item, spaceId));
-      await supabase.from('desk_documents').upsert(rows);
+      const { error: docError } = await supabase.from('desk_documents').upsert(rows);
+      if (docError) {
+        console.warn('Lỗi upsert desk_documents:', docError);
+      }
 
-      // Upsert document pages if provided
+      // Upsert document pages theo batch 25 trang, bỏ qua nếu nội dung trang chưa đổi
+      const PAGE_BATCH_SIZE = 25;
       for (const item of items) {
+        if (options?.skipPagesForItemIds?.has(item.id)) continue;
         if (item.pages && item.pages.length > 0) {
           const pageRows = item.pages.map(p => ({
             id: p.id.includes('-') && p.id.length === 36 ? p.id : undefined,
             document_id: item.id,
             page_number: p.pageNumber,
-            title: p.title || null,
-            content: p.text || '',
+            title: p.title ? p.title.replace(/\u0000/g, '') : null,
+            content: (p.text || '').replace(/\u0000/g, ''),
           }));
-          await supabase.from('document_pages').upsert(pageRows, { onConflict: 'document_id,page_number' });
+
+          for (let i = 0; i < pageRows.length; i += PAGE_BATCH_SIZE) {
+            const batch = pageRows.slice(i, i + PAGE_BATCH_SIZE);
+            const { error: pageError } = await supabase
+              .from('document_pages')
+              .upsert(batch, { onConflict: 'document_id,page_number' });
+            if (pageError) {
+              console.warn('Lỗi upsert document_pages:', pageError);
+            }
+          }
         }
       }
     } catch (err) {

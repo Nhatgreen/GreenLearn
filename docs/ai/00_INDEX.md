@@ -2,7 +2,7 @@
 
 > **Commit Hash:** `Current Working Tree`  
 > **Cập nhật lần cuối:** `2026-11-28`  
-> **Trạng thái Codebase:** Hoàn thiện Giai đoạn 2 MCP GreenLearn (migration `0020_mcp_write.sql`, 3 tool ghi an toàn trên `mcp`, UI phân quyền token, và `useDeskRealtimeSync`); 40/40 test suites pass (193/193 tests), `tsc` pass, `docs:check` pass.
+> **Trạng thái Codebase:** Hoàn thiện Giai đoạn 2 MCP GreenLearn + tối ưu lưu `document_pages` theo batch 25 trang & skip khi chỉ lật trang/di chuyển; 40/40 test suites pass (194/194 tests), `tsc` pass, `docs:check` pass.
 
 ---
 
