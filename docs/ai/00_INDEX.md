@@ -2,7 +2,7 @@
 
 > **Commit Hash:** `Current Working Tree`  
 > **Cập nhật lần cuối:** `2026-11-29`  
-> **Trạng thái Codebase:** Đã đồng bộ 100% favicon/icon sang GreenLearn (thay `src/app/favicon.ico` & các file icon cũ, thêm cache-busting `?v=2`); 40/40 test suites pass (194/194 tests), `tsc` pass, `docs:check` pass.
+> **Trạng thái Codebase:** Hoàn thiện đồng bộ sách nhiều trang & bảo vệ dữ liệu phòng học nhóm (`mergeSyncedDeskItems`, chống giả mạo `SYNC_*`, cô lập `isEphemeralRoom`, `ownedSpaceIdsRef`); 40/40 test suites pass (200/200 tests), `tsc` pass, `docs:check` pass.
 
 ---
 

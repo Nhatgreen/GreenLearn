@@ -4,6 +4,15 @@
 
 ---
 
+## 2026-11-29 00:43 — uncommitted (Hoàn Thiện Đồng Bộ Sách & Bảo Vệ Dữ Liệu Phòng Học Nhóm)
+- **Task:** Sửa toàn diện các lỗi đồng bộ sách và bảo vệ dữ liệu chủ bàn / Guest trên nhánh `fix/room-book-sync` rồi merge lên `main`.
+- **Changed:**
+  - `src/types/studyspace.ts`: Thêm cờ `isEphemeralRoom?: boolean` cho `StudySpace` nhằm phân biệt chính xác bàn học nhóm tạm với bàn thật.
+  - `src/hooks/useRealtimeMultiplayer.ts`: Thêm `mergeSyncedDeskItems` (giữ `pages` hiện có khi gói đến rút gọn, trừ khi `pageCount === 0`), `shouldGuestRequestSyncOnPresenceJoin`, `isAuthorizedSyncActionSender` (chống giả mạo `SYNC_*`), `filterSpacesForPersistence` (chỉ lọc `isEphemeralRoom`), `isGuestEphemeralSession`; bỏ burst `0/500/1400ms` ở `presence.join`, dùng `requestId` dedup và retry theo xác nhận (kèm khởi động lại retry khi Host vào sau/reload).
+  - `src/context/StudySpaceContext.tsx`: Theo dõi `ownedSpaceIdsRef` để không nhận nhầm chủ bàn mở `?room=` trên máy khác là Guest; bảo vệ bản Cloud trong `resolveTargetSpaceId`; chặn Guest ghi nhầm dữ liệu phòng nhóm vào `localStorage` hoặc tài khoản Supabase của Guest; dọn bàn tạm và phục hồi autosave cho Guest khi rời phòng (`leaveMultiplayerRoom`); xử lý `.catch` và thứ tự `setIsLoaded(true)` khi `loadSpaces` lỗi/offline.
+  - `src/hooks/useRealtimeMultiplayer.test.ts`: Bổ sung 6 unit tests thuần cho toàn bộ helper hợp nhất, phân quyền sender, lọc `localStorage` và nhận diện chủ bàn.
+- **Verified by:** `npx tsc --noEmit` (pass), `pnpm test` (40/40 files, 200/200 tests pass), `pnpm run docs:index` (330 symbols), `pnpm run docs:check` (pass).
+
 ## 2026-11-29 00:15 — uncommitted (Thay Thế Toàn Bộ Favicon & Icon Cũ Thành GreenLearn)
 - **Task:** Sửa lỗi thanh tìm kiếm và tab trình duyệt vẫn hiển thị icon cũ màu đỏ `√T` của ViTudy.
 - **Changed:**

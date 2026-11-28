@@ -15,6 +15,9 @@ import {
   VoiceSignal,
   stripItemForRealtimeBroadcast,
   sanitizePagesForRealtimeChunks,
+  mergeSyncedDeskItems,
+  filterSpacesForPersistence,
+  isGuestEphemeralSession,
 } from '@/hooks/useRealtimeMultiplayer';
 import { useWebRtcVoiceChat } from '@/hooks/useWebRtcVoiceChat';
 import {
@@ -170,7 +173,7 @@ interface StudySpaceContextType {
   gradeExam: (itemId: string) => void;
   resetExam: (itemId: string) => void;
   saveStatus?: 'idle' | 'saving' | 'saved' | 'error';
-  saveCurrentSpaceImmediately: () => Promise<boolean>;
+  saveCurrentSpaceImmediately: (options?: { spaceId?: string }) => Promise<boolean>;
   externalHighlightIds: string[];
   // Multiplayer Realtime Synchronized State
   multiplayerPeers: PeerUser[];
@@ -239,6 +242,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           name: `Bàn học nhóm (${room.slice(-6).toUpperCase()})`,
           subject: 'Học nhóm trực tuyến',
           description: `Bàn học đồng bộ cùng bạn qua phòng ${room}`,
+          isEphemeralRoom: true,
           items: [],
           threads: [],
           createdAt: new Date().toISOString(),
@@ -258,6 +262,9 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   selectedItemIdRef.current = selectedItemId;
   const savedItemFingerprintsRef = useRef<Map<string, Map<string, string>>>(new Map());
   const savedPageFingerprintsRef = useRef<Map<string, Map<string, string>>>(new Map());
+  const activeGuestRoomIdRef = useRef<string | null>(null);
+  const ownedSpaceIdsRef = useRef<Set<string>>(new Set());
+  const isMultiplayerGuestRef = useRef(false);
   const [externalHighlightIds, setExternalHighlightIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [isPanLocked, setIsPanLocked] = useState(false);
@@ -438,13 +445,17 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           break;
         }
         case 'SYNC_SPACE_ITEMS': {
-          const { items, spaceName, spaceId: remoteSpaceId } = action.payload as any;
+          const { items, spaceName } = action.payload as any;
           const targetId = activeSpaceIdRef.current;
           
           if (Array.isArray(items)) {
+            const mergedForRef = mergeSyncedDeskItems(
+              syncedRemoteSpaceRef.current?.items || [],
+              items
+            );
             syncedRemoteSpaceRef.current = {
               ...(syncedRemoteSpaceRef.current || { strokes: [] }),
-              items: [...items],
+              items: mergedForRef,
               spaceName: spaceName || syncedRemoteSpaceRef.current?.spaceName
             };
             setSpaces(prev => {
@@ -456,7 +467,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
                   return {
                     ...s,
                     name: friendlyName || s.name,
-                    items: [...items]
+                    items: mergeSyncedDeskItems(s.items, items)
                   };
                 });
               } else {
@@ -465,7 +476,8 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
                   name: friendlyName || `Bàn học nhóm (${targetId.slice(-6).toUpperCase()})`,
                   subject: 'Học nhóm trực tuyến',
                   description: 'Bàn học được chia sẻ trực tuyến cùng bạn học',
-                  items: [...items],
+                  isEphemeralRoom: true,
+                  items: [...mergedForRef],
                   threads: [],
                   createdAt: new Date().toISOString(),
                   updatedAt: new Date().toISOString(),
@@ -532,12 +544,16 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           break;
         }
         case 'SYNC_SPACE_STATE': {
-          const { items, strokes: remoteStrokes, spaceName, spaceId: remoteSpaceId } = action.payload as any;
+          const { items, strokes: remoteStrokes, spaceName } = action.payload as any;
           const targetId = activeSpaceIdRef.current;
           
           if (Array.isArray(items)) {
+            const mergedForRef = mergeSyncedDeskItems(
+              syncedRemoteSpaceRef.current?.items || [],
+              items
+            );
             syncedRemoteSpaceRef.current = {
-              items: [...items],
+              items: mergedForRef,
               strokes: Array.isArray(remoteStrokes) ? [...remoteStrokes] : [],
               spaceName: spaceName || syncedRemoteSpaceRef.current?.spaceName
             };
@@ -550,7 +566,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
                   return {
                     ...s,
                     name: friendlyName || s.name,
-                    items: [...items]
+                    items: mergeSyncedDeskItems(s.items, items)
                   };
                 });
               } else {
@@ -559,7 +575,8 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
                   name: friendlyName || `Bàn học nhóm (${targetId.slice(-6).toUpperCase()})`,
                   subject: 'Học nhóm trực tuyến',
                   description: 'Bàn học được chia sẻ trực tuyến cùng bạn học',
-                  items: [...items],
+                  isEphemeralRoom: true,
+                  items: [...mergedForRef],
                   threads: [],
                   createdAt: new Date().toISOString(),
                   updatedAt: new Date().toISOString(),
@@ -674,6 +691,17 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     onRequestSpaceState: handleRequestSpaceState,
     onVoiceSignal: handleIncomingVoiceSignal
   });
+  const curActiveSpace = spaces.find(s => s.id === activeSpaceId) || null;
+  const isGuestSessionNow = isGuestEphemeralSession({
+    roomId: realtimeMultiplayer.roomId,
+    isHost: realtimeMultiplayer.isHost,
+    activeSpaceId,
+    activeSpace: curActiveSpace,
+    ownedSpaceIds: ownedSpaceIdsRef.current,
+  });
+  const guestRoomId = isGuestSessionNow ? realtimeMultiplayer.roomId : null;
+  activeGuestRoomIdRef.current = guestRoomId;
+  isMultiplayerGuestRef.current = isGuestSessionNow;
 
   const voiceChat = useWebRtcVoiceChat({
     currentUserId: realtimeMultiplayer.userId,
@@ -696,11 +724,52 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     setRoomPermission: setMultiplayerPermission,
     startHostingRoom,
     joinRoom: rawJoinMultiplayerRoom,
-    leaveRoom: leaveMultiplayerRoom,
+    leaveRoom: rawLeaveMultiplayerRoom,
     broadcastDeskAction,
     isFollowPresenter,
     setIsFollowPresenter
   } = realtimeMultiplayer;
+
+  const leaveMultiplayerRoom = useCallback(() => {
+    const leftRoomId = multiplayerRoomId;
+    const wasGuest = Boolean(leftRoomId && !isMultiplayerHost);
+    rawLeaveMultiplayerRoom();
+
+    if (wasGuest && leftRoomId) {
+      syncedRemoteSpaceRef.current = null;
+      activeGuestRoomIdRef.current = null;
+      isMultiplayerGuestRef.current = false;
+
+      const isEphemeralLeftSpace = (s: StudySpace) =>
+        s.id === leftRoomId &&
+        !ownedSpaceIdsRef.current.has(s.id) &&
+        Boolean(s.isEphemeralRoom);
+
+      const remainingSpaces = spacesRef.current.filter((s) => !isEphemeralLeftSpace(s));
+      if (remainingSpaces.length !== spacesRef.current.length) {
+        setSpaces(remainingSpaces);
+      }
+
+      const activeWasEphemeral = spacesRef.current.some(
+        (s) => s.id === activeSpaceIdRef.current && isEphemeralLeftSpace(s)
+      );
+      if (activeWasEphemeral && activeSpaceIdRef.current === leftRoomId) {
+        let savedActiveId: string | null = null;
+        try {
+          savedActiveId =
+            localStorage.getItem('greenlearn_active_space_id') ||
+            localStorage.getItem('vitudy_active_space_id');
+        } catch {}
+        const fallbackSpace =
+          (savedActiveId && remainingSpaces.find((s) => s.id === savedActiveId)) ||
+          remainingSpaces[0];
+        if (fallbackSpace) {
+          setActiveSpaceId(fallbackSpace.id);
+        }
+      }
+      setSelectedItemId(null);
+    }
+  }, [multiplayerRoomId, isMultiplayerHost, rawLeaveMultiplayerRoom]);
 
   const isViewerSession = useCallback((): boolean => {
     if (typeof window !== 'undefined') {
@@ -735,6 +804,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
         name: `Bàn học nhóm (${roomId.slice(-6).toUpperCase()})`,
         subject: 'Học nhóm trực tuyến',
         description: `Bàn học đồng bộ cùng bạn qua phòng ${roomId}`,
+        isEphemeralRoom: true,
         items: [],
         threads: [],
         createdAt: new Date().toISOString(),
@@ -751,7 +821,14 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
 
   // Auto-flush offline queue when back online
   useEffect(() => {
-    return OfflineQueue.initAutoFlush();
+    return OfflineQueue.initAutoFlush(() => {
+      if (
+        isLoadedRef.current &&
+        (saveStatusRef.current === 'error' || hasPendingLocalChangesRef.current)
+      ) {
+        void saveCurrentSpaceImmediatelyRef.current?.();
+      }
+    });
   }, []);
 
   const startStroke = (point: { x: number; y: number }, color: string, width: number, isHighlighter: boolean) => {
@@ -957,7 +1034,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
             }
             return data;
           };
-          localSpaces = deepNormalize(parsed);
+          localSpaces = filterSpacesForPersistence(deepNormalize(parsed), null);
         }
       }
     } catch {
@@ -981,11 +1058,15 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
         const currentRoomSpace = spacesRef.current.find(s => s.id === urlRoomId);
 
         if (found) {
-          if (cached?.items && cached.items.length > 0) {
-            found.items = cached.items;
-          }
-          if (cached?.spaceName) {
-            found.name = `Bàn học cùng bạn: ${cached.spaceName}`;
+          // Khi `found` là bàn thật của chủ sở hữu (đã tải từ Cloud), giữ nguyên dữ liệu Cloud
+          // để tránh bản cache Broadcast cũ từ Host ghi đè nội dung mới hơn trên Cloud.
+          if (
+            !ownedSpaceIdsRef.current.has(found.id) &&
+            found.items.length === 0 &&
+            cached?.items &&
+            cached.items.length > 0
+          ) {
+            found.items = mergeSyncedDeskItems(found.items, cached.items);
           }
           return found.id;
         }
@@ -996,6 +1077,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           name: cached?.spaceName ? `Bàn học cùng bạn: ${cached.spaceName}` : (currentRoomSpace?.name || `Bàn học nhóm (${urlRoomId.slice(-6).toUpperCase()})`),
           subject: 'Học nhóm trực tuyến',
           description: `Bàn học đồng bộ cùng bạn qua phòng ${urlRoomId}`,
+          isEphemeralRoom: true,
           items: cached?.items || currentRoomSpace?.items || [],
           threads: [],
           createdAt: new Date().toISOString(),
@@ -1010,40 +1092,64 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     };
 
     if (status === 'authenticated' && user?.id) {
-      StudySpaceService.loadSpaces(user.id).then((cloudSpaces) => {
-        const list = (cloudSpaces && cloudSpaces.length > 0) 
-          ? [...cloudSpaces] 
-          : ((localSpaces && localSpaces.length > 0) ? [...localSpaces] : []);
-
-        if (list.length > 0) {
-          const targetId = resolveTargetSpaceId(list);
-          setSpaces([...list]);
-          setActiveSpaceId(targetId);
-          if (localSpaces && localSpaces.length > 0 && (!cloudSpaces || cloudSpaces.length === 0)) {
-            localSpaces.forEach(s => StudySpaceService.saveSpace(s, user.id).catch(() => {}));
+      StudySpaceService.loadSpaces(user.id)
+        .catch(() => [] as StudySpace[])
+        .then((cloudSpaces) => {
+          const ownedIds = new Set<string>();
+          for (const cs of cloudSpaces || []) {
+            ownedIds.add(cs.id);
           }
-        } else {
-          // Tài khoản mới chưa có bàn học -> Khởi tạo bàn học mẫu Demo
-          import('@/data/demoSpace').then(({ createDemoStudySpace }) => {
-            const demoSpace = createDemoStudySpace(user.id);
-            const demoList = [demoSpace];
-            const targetId = resolveTargetSpaceId(demoList);
-            setSpaces([...demoList]);
+          const list = (cloudSpaces && cloudSpaces.length > 0)
+            ? [...cloudSpaces]
+            : ((localSpaces && localSpaces.length > 0) ? [...localSpaces] : []);
+          if (!cloudSpaces || cloudSpaces.length === 0) {
+            for (const ls of list) {
+              if (!ls.isEphemeralRoom) ownedIds.add(ls.id);
+            }
+          }
+          ownedSpaceIdsRef.current = ownedIds;
+
+          if (list.length > 0) {
+            const targetId = resolveTargetSpaceId(list);
+            setSpaces([...list]);
             setActiveSpaceId(targetId);
-            StudySpaceService.saveSpace(demoSpace, user.id).catch(() => {});
-          });
-        }
-        if (syncedRemoteSpaceRef.current?.strokes && syncedRemoteSpaceRef.current.strokes.length > 0) {
-          setStrokes(syncedRemoteSpaceRef.current.strokes);
-        }
-        setIsLoaded(true);
-      });
+            if (localSpaces && localSpaces.length > 0 && (!cloudSpaces || cloudSpaces.length === 0)) {
+              localSpaces
+                .filter(s => !s.isEphemeralRoom)
+                .forEach(s => StudySpaceService.saveSpace(s, user.id).catch(() => {}));
+            }
+            if (syncedRemoteSpaceRef.current?.strokes && syncedRemoteSpaceRef.current.strokes.length > 0) {
+              setStrokes(syncedRemoteSpaceRef.current.strokes);
+            }
+            setIsLoaded(true);
+          } else {
+            // Tài khoản mới chưa có bàn học -> Khởi tạo bàn học mẫu Demo
+            import('@/data/demoSpace').then(({ createDemoStudySpace }) => {
+              const demoSpace = createDemoStudySpace(user.id);
+              ownedSpaceIdsRef.current.add(demoSpace.id);
+              const demoList = [demoSpace];
+              const targetId = resolveTargetSpaceId(demoList);
+              setSpaces([...demoList]);
+              setActiveSpaceId(targetId);
+              StudySpaceService.saveSpace(demoSpace, user.id).catch(() => {});
+              if (syncedRemoteSpaceRef.current?.strokes && syncedRemoteSpaceRef.current.strokes.length > 0) {
+                setStrokes(syncedRemoteSpaceRef.current.strokes);
+              }
+              setIsLoaded(true);
+            });
+          }
+        });
       return;
     }
 
     // Khi là khách (Guest)
     const rawGuestList = (localSpaces && localSpaces.length > 0) ? [...localSpaces] : [...INITIAL_SPACES];
     const guestList = StudySpaceService.purgeEmptySpaces(rawGuestList, localActiveId || undefined);
+    const localOwnedIds = new Set<string>();
+    for (const gs of guestList) {
+      if (!gs.isEphemeralRoom) localOwnedIds.add(gs.id);
+    }
+    ownedSpaceIdsRef.current = localOwnedIds;
     const targetId = resolveTargetSpaceId(guestList);
     setSpaces([...guestList]);
     setActiveSpaceId(targetId);
@@ -1086,67 +1192,198 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   }, [isLoaded, activeSpaceId]);
 
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const saveStatusRef = useRef(saveStatus);
+  saveStatusRef.current = saveStatus;
+  const isLoadedRef = useRef(isLoaded);
+  isLoadedRef.current = isLoaded;
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  const userIdRef = useRef<string | undefined>(user?.id);
+  userIdRef.current = user?.id;
+  const saveDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savedResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasPendingLocalChangesRef = useRef(false);
+  const saveCurrentSpaceImmediatelyRef = useRef<
+    ((options?: { spaceId?: string }) => Promise<boolean>) | null
+  >(null);
 
-  const saveCurrentSpaceImmediately = useCallback(async (): Promise<boolean> => {
-    if (!isLoaded) return false;
-    const curSpace = spaces.find(s => s.id === activeSpaceId) || spaces[0];
-    if (!curSpace) return false;
+  const persistSpaceToLocalStorage = useCallback((targetSpaceId?: string) => {
+    if (!isLoadedRef.current || isMultiplayerGuestRef.current) return null;
+    const currentSpaces = spacesRef.current;
+    const currentActiveId = activeSpaceIdRef.current;
+    const currentStrokes = strokesRef.current;
+    const resolvedId = targetSpaceId || currentActiveId;
+    const curSpace = currentSpaces.find(s => s.id === resolvedId) || (targetSpaceId ? undefined : currentSpaces[0]);
+    if (!curSpace || curSpace.isEphemeralRoom) return null;
 
     try {
-      localStorage.setItem('greenlearn_spaces', JSON.stringify(spaces));
-      localStorage.setItem('greenlearn_active_space_id', activeSpaceId);
-      localStorage.setItem(`greenlearn_strokes_${activeSpaceId}`, JSON.stringify(strokes));
+      const persistable = filterSpacesForPersistence(
+        currentSpaces,
+        activeGuestRoomIdRef.current,
+        ownedSpaceIdsRef.current
+      );
+      localStorage.setItem('greenlearn_spaces', JSON.stringify(persistable));
+      if (
+        resolvedId === currentActiveId &&
+        currentActiveId !== activeGuestRoomIdRef.current &&
+        !curSpace.isEphemeralRoom
+      ) {
+        localStorage.setItem('greenlearn_active_space_id', currentActiveId);
+      }
+      if (curSpace.id === currentActiveId) {
+        localStorage.setItem(`greenlearn_strokes_${curSpace.id}`, JSON.stringify(currentStrokes));
+      }
     } catch {}
 
-    if (status === 'authenticated' && user?.id) {
+    return { curSpace, currentStrokes };
+  }, []);
+
+  const saveCurrentSpaceImmediately = useCallback(async (options?: { spaceId?: string }): Promise<boolean> => {
+    if (saveDebounceTimerRef.current) {
+      clearTimeout(saveDebounceTimerRef.current);
+      saveDebounceTimerRef.current = null;
+    }
+    hasPendingLocalChangesRef.current = false;
+
+    if (!isLoadedRef.current) return false;
+    // Guest trong phòng học nhóm tuyệt đối không tự ghi item của Host vào tài khoản / localStorage của mình
+    if (isMultiplayerGuestRef.current) return true;
+
+    const targetId = options?.spaceId || activeSpaceIdRef.current;
+    const targetSpace = spacesRef.current.find(s => s.id === targetId);
+    if (targetSpace?.isEphemeralRoom) return true;
+
+    const persisted = persistSpaceToLocalStorage(options?.spaceId);
+    if (!persisted) return false;
+    const { curSpace, currentStrokes } = persisted;
+
+    if (savedResetTimerRef.current) {
+      clearTimeout(savedResetTimerRef.current);
+      savedResetTimerRef.current = null;
+    }
+
+    const currentUserId = userIdRef.current;
+    if (statusRef.current === 'authenticated' && currentUserId) {
+      const changedItems = computeChangedDeskItems(
+        curSpace.items,
+        savedItemFingerprintsRef.current,
+        curSpace.id
+      );
+      const skipPagesForItemIds = computeUnchangedPageItemIds(
+        changedItems,
+        savedPageFingerprintsRef.current,
+        curSpace.id
+      );
+      const strokesToSave = curSpace.id === activeSpaceIdRef.current ? currentStrokes : [];
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        void StudySpaceService.enqueueOfflineSync(
+          curSpace,
+          changedItems,
+          skipPagesForItemIds,
+          strokesToSave,
+          currentUserId
+        );
+        setSaveStatus('error');
+        return false;
+      }
+
       setSaveStatus('saving');
       try {
-        const changedItems = computeChangedDeskItems(
-          curSpace.items,
-          savedItemFingerprintsRef.current,
-          curSpace.id
-        );
-        const skipPagesForItemIds = computeUnchangedPageItemIds(
-          changedItems,
-          savedPageFingerprintsRef.current,
-          curSpace.id
-        );
         await Promise.all([
-          StudySpaceService.saveSpace(curSpace, user.id),
+          StudySpaceService.saveSpace(curSpace, currentUserId),
           changedItems.length > 0
             ? StudySpaceService.upsertItems(curSpace.id, changedItems, { skipPagesForItemIds })
             : Promise.resolve(),
-          curSpace.threads && curSpace.threads.length > 0 
-            ? StudySpaceService.saveThreads(curSpace.id, curSpace.threads) 
+          curSpace.threads && curSpace.threads.length > 0
+            ? StudySpaceService.saveThreads(curSpace.id, curSpace.threads)
             : Promise.resolve(),
-          StudySpaceService.saveStrokes(curSpace.id, strokes, user.id)
+          strokesToSave.length > 0
+            ? StudySpaceService.saveStrokes(curSpace.id, strokesToSave, currentUserId)
+            : Promise.resolve()
         ]);
         markDeskItemsSaved(curSpace.items, savedItemFingerprintsRef.current, curSpace.id);
         markDeskPagesSaved(curSpace.items, savedPageFingerprintsRef.current, curSpace.id);
+        void OfflineQueue.clearForSpace(curSpace.id);
         setSaveStatus('saved');
-        setTimeout(() => setSaveStatus('idle'), 2500);
+        savedResetTimerRef.current = setTimeout(() => {
+          setSaveStatus(prev => (prev === 'saved' ? 'idle' : prev));
+        }, 2500);
         return true;
       } catch (err) {
         console.warn('Lỗi lưu cloud:', err);
+        void StudySpaceService.enqueueOfflineSync(
+          curSpace,
+          changedItems,
+          skipPagesForItemIds,
+          strokesToSave,
+          currentUserId
+        );
         setSaveStatus('error');
-        setTimeout(() => setSaveStatus('idle'), 3500);
         return false;
       }
     } else {
       setSaveStatus('saved');
-      setTimeout(() => setSaveStatus('idle'), 2000);
+      savedResetTimerRef.current = setTimeout(() => {
+        setSaveStatus(prev => (prev === 'saved' ? 'idle' : prev));
+      }, 2000);
       return true;
     }
-  }, [isLoaded, spaces, activeSpaceId, strokes, status, user?.id]);
+  }, [persistSpaceToLocalStorage]);
+
+  saveCurrentSpaceImmediatelyRef.current = saveCurrentSpaceImmediately;
 
   // Save spaces to localStorage & Supabase Cloud (chỉ lưu sau khi isLoaded === true để tránh ghi đè)
   useEffect(() => {
     if (!isLoaded) return;
-    const timer = setTimeout(() => {
-      saveCurrentSpaceImmediately();
+    hasPendingLocalChangesRef.current = true;
+    if (saveDebounceTimerRef.current) {
+      clearTimeout(saveDebounceTimerRef.current);
+    }
+    saveDebounceTimerRef.current = setTimeout(() => {
+      saveDebounceTimerRef.current = null;
+      void saveCurrentSpaceImmediately();
     }, 600);
-    return () => clearTimeout(timer);
+    return () => {
+      if (saveDebounceTimerRef.current) {
+        clearTimeout(saveDebounceTimerRef.current);
+        saveDebounceTimerRef.current = null;
+      }
+    };
   }, [spaces, strokes, saveCurrentSpaceImmediately, isLoaded]);
+
+  // Flush dữ liệu khi người dùng ẩn tab, đóng trang hoặc tải lại (tránh mất thay đổi trong cửa sổ debounce 600ms)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const flushBeforeLeave = () => {
+      if (!isLoadedRef.current) return;
+      persistSpaceToLocalStorage();
+      if (hasPendingLocalChangesRef.current || saveStatusRef.current === 'error') {
+        void saveCurrentSpaceImmediatelyRef.current?.();
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushBeforeLeave();
+      }
+    };
+
+    window.addEventListener('pagehide', flushBeforeLeave);
+    window.addEventListener('beforeunload', flushBeforeLeave);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.removeEventListener('pagehide', flushBeforeLeave);
+      window.removeEventListener('beforeunload', flushBeforeLeave);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (savedResetTimerRef.current) {
+        clearTimeout(savedResetTimerRef.current);
+        savedResetTimerRef.current = null;
+      }
+    };
+  }, [persistSpaceToLocalStorage]);
 
   const activeSpace = spaces.find(s => s.id === activeSpaceId) || spaces[0];
 
@@ -1158,7 +1395,11 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   }, []);
 
   useDeskRealtimeSync({
-    enabled: isLoaded && status === 'authenticated' && Boolean(user?.id),
+    enabled:
+      isLoaded &&
+      status === 'authenticated' &&
+      Boolean(user?.id) &&
+      !isGuestSessionNow,
     spaceId: activeSpaceId,
     selectedItemIdRef,
     getExistingItem: (itemId) => {
@@ -1205,6 +1446,14 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
 
   const switchSpace = (spaceId: string) => {
     if (spaces.some(s => s.id === spaceId)) {
+      const prevSpaceId = activeSpaceIdRef.current;
+      if (prevSpaceId && prevSpaceId !== spaceId && isLoadedRef.current) {
+        persistSpaceToLocalStorage(prevSpaceId);
+        if (hasPendingLocalChangesRef.current || saveStatusRef.current === 'error') {
+          void saveCurrentSpaceImmediately({ spaceId: prevSpaceId });
+        }
+      }
+
       const nowIso = new Date().toISOString();
       setActiveSpaceId(spaceId);
       setSelectedItemId(null);
@@ -1212,8 +1461,15 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
       setSpaces(prev => {
         const next = prev.map(s => (s.id === spaceId ? { ...s, lastOpenedAt: nowIso } : s));
         try {
-          localStorage.setItem('greenlearn_spaces', JSON.stringify(next));
-          localStorage.setItem('greenlearn_active_space_id', spaceId);
+          const persistable = filterSpacesForPersistence(
+            next,
+            activeGuestRoomIdRef.current,
+            ownedSpaceIdsRef.current
+          );
+          localStorage.setItem('greenlearn_spaces', JSON.stringify(persistable));
+          if (spaceId !== activeGuestRoomIdRef.current) {
+            localStorage.setItem('greenlearn_active_space_id', spaceId);
+          }
         } catch {
           // ignore
         }
@@ -1224,6 +1480,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
 
   const createSpace = (name: string, subject: string) => {
     const newSpaceId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `space-${Date.now()}`;
+    ownedSpaceIdsRef.current.add(newSpaceId);
     const nowIso = new Date().toISOString();
     const newSpace: StudySpace = {
       id: newSpaceId,
@@ -1236,12 +1493,17 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
       items: []
     };
     if (status === 'authenticated' && user?.id) {
-      StudySpaceService.saveSpace(newSpace, user.id);
+      StudySpaceService.saveSpace(newSpace, user.id).catch(() => {});
     }
     setSpaces(prev => {
       const next = [...prev, newSpace];
       try {
-        localStorage.setItem('greenlearn_spaces', JSON.stringify(next));
+        localStorage.setItem(
+          'greenlearn_spaces',
+          JSON.stringify(
+            filterSpacesForPersistence(next, activeGuestRoomIdRef.current, ownedSpaceIdsRef.current)
+          )
+        );
         localStorage.setItem('greenlearn_active_space_id', newSpace.id);
       } catch {
         // ignore
@@ -1253,6 +1515,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
 
   const createSpaceFromTemplate = (templateType: 'blank' | 'midterm' | 'curriculum_exam' | 'group_study', customName?: string): string => {
     const newSpaceId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `space-${Date.now()}`;
+    ownedSpaceIdsRef.current.add(newSpaceId);
     let name = customName || 'Bàn học mới';
     let subject = 'Học tập';
     let items: DeskItem[] = [];
@@ -1430,11 +1693,16 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     };
 
     if (status === 'authenticated' && user?.id) {
-      StudySpaceService.saveSpace(newSpace, user.id);
+      StudySpaceService.saveSpace(newSpace, user.id).catch(() => {});
     }
     try {
       const updatedSpaces = [...spaces, newSpace];
-      localStorage.setItem('greenlearn_spaces', JSON.stringify(updatedSpaces));
+      localStorage.setItem(
+        'greenlearn_spaces',
+        JSON.stringify(
+          filterSpacesForPersistence(updatedSpaces, activeGuestRoomIdRef.current, ownedSpaceIdsRef.current)
+        )
+      );
       localStorage.setItem('greenlearn_active_space_id', newSpaceId);
     } catch {
       // ignore
@@ -1476,15 +1744,26 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     setSpaces(nextSpaces);
 
     try {
-      localStorage.setItem('greenlearn_spaces', JSON.stringify(nextSpaces));
-      localStorage.setItem('greenlearn_active_space_id', nextActiveId);
+      localStorage.setItem(
+        'greenlearn_spaces',
+        JSON.stringify(
+          filterSpacesForPersistence(nextSpaces, activeGuestRoomIdRef.current, ownedSpaceIdsRef.current)
+        )
+      );
+      if (nextActiveId !== activeGuestRoomIdRef.current) {
+        localStorage.setItem('greenlearn_active_space_id', nextActiveId);
+      }
       spaceIds.forEach(id => {
         localStorage.removeItem(`greenlearn_strokes_${id}`);
       });
     } catch (err) {}
 
     if (status === 'authenticated' && user?.id) {
+      const ephemeralIds = new Set(
+        spaces.filter(s => s.isEphemeralRoom).map(s => s.id)
+      );
       for (const id of spaceIds) {
+        if (ephemeralIds.has(id)) continue;
         try {
           await StudySpaceService.deleteSpace(id);
         } catch (err) {
@@ -1500,6 +1779,9 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   const renameSpace = useCallback(async (spaceId: string, newName: string): Promise<boolean> => {
     const trimmed = newName.trim();
     if (!trimmed || !spaceId) return false;
+    if (spacesRef.current.some(s => s.id === spaceId && s.isEphemeralRoom)) {
+      return false;
+    }
 
     const nowIso = new Date().toISOString();
 
@@ -1513,7 +1795,12 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
         };
       });
       try {
-        localStorage.setItem('greenlearn_spaces', JSON.stringify(next));
+        localStorage.setItem(
+          'greenlearn_spaces',
+          JSON.stringify(
+            filterSpacesForPersistence(next, activeGuestRoomIdRef.current, ownedSpaceIdsRef.current)
+          )
+        );
       } catch (err) {}
       return next;
     });
@@ -2678,7 +2965,23 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     setMaxZIndex(prev => prev + 1);
     setSelectedItemId(bookId);
     if (!isApplyingRemoteAction.current) {
-      broadcastDeskActionRef.current({ type: 'ADD_ITEM', payload: { item: newBook } });
+      broadcastDeskActionRef.current({
+        type: 'ADD_ITEM',
+        payload: { item: stripItemForRealtimeBroadcast(newBook) }
+      });
+      if (newBook.pages && newBook.pages.length > 0) {
+        const pageChunks = sanitizePagesForRealtimeChunks(newBook.pages, 20);
+        pageChunks.forEach((chunk, idx) => {
+          broadcastDeskActionRef.current({
+            type: 'SYNC_ITEM_PAGES',
+            payload: {
+              itemId: newBook.id,
+              pages: chunk,
+              isFirstChunk: idx === 0
+            }
+          });
+        });
+      }
     }
     return bookId;
   };
@@ -3058,8 +3361,8 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
 
   const removeDeskItem = (id: string) => {
     if (!isApplyingRemoteAction.current && isViewerSession()) return;
-    if (status === 'authenticated') {
-      StudySpaceService.deleteItem(id);
+    if (status === 'authenticated' && !isMultiplayerGuestRef.current) {
+      StudySpaceService.deleteItem(id).catch(() => {});
     }
     setSpaces(sList =>
       sList.map(s => {

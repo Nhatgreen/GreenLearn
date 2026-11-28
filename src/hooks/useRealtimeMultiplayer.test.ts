@@ -1,6 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useRealtimeMultiplayer } from './useRealtimeMultiplayer';
+import {
+  useRealtimeMultiplayer,
+  mergeSyncedDeskItems,
+  shouldGuestRequestSyncOnPresenceJoin,
+  stripItemForRealtimeBroadcast,
+  isAuthorizedSyncActionSender,
+  filterSpacesForPersistence,
+  isGuestEphemeralSession,
+} from './useRealtimeMultiplayer';
 
 // Mock Supabase client
 const mockSend = vi.fn();
@@ -176,5 +184,174 @@ describe('useRealtimeMultiplayer', () => {
     });
 
     expect(result.current.peers).toEqual([]);
+  });
+
+  it('merges synced desk items by id and preserves existing pages when incoming pages are empty', () => {
+    const existingBook = {
+      id: 'book-1',
+      type: 'book' as const,
+      title: 'SGK Toán 11',
+      x: 100,
+      y: 100,
+      rotation: 0,
+      scale: 1,
+      zIndex: 10,
+      pageCount: 2,
+      currentPageIndex: 0,
+      pages: [
+        { id: 'p1', pageNumber: 1, title: 'Trang 1', text: 'Nội dung 1' },
+        { id: 'p2', pageNumber: 2, title: 'Trang 2', text: 'Nội dung 2' },
+      ],
+    };
+
+    const incomingLightweightBook = {
+      ...existingBook,
+      x: 240,
+      pages: [],
+    };
+
+    const incomingNewNote = {
+      id: 'note-2',
+      type: 'sticky_note' as const,
+      title: 'Ghi chú',
+      x: 300,
+      y: 200,
+      rotation: 0,
+      scale: 1,
+      zIndex: 11,
+      pageCount: 1,
+      currentPageIndex: 0,
+      pages: [],
+      stickyText: 'Mới',
+    };
+
+    const merged = mergeSyncedDeskItems(
+      [existingBook],
+      [incomingLightweightBook, incomingNewNote]
+    );
+
+    expect(merged).toHaveLength(2);
+    expect(merged[0].x).toBe(240);
+    expect(merged[0].pages).toHaveLength(2);
+    expect(merged[0].pages[0].text).toBe('Nội dung 1');
+    expect(merged[1].id).toBe('note-2');
+
+    // Khi Host làm rỗng trang thật (pageCount === 0), không giữ lại pages cũ
+    const emptiedBook = { ...existingBook, pageCount: 0, pages: [] };
+    const mergedEmptied = mergeSyncedDeskItems([existingBook], [emptiedBook]);
+    expect(mergedEmptied[0].pages).toHaveLength(0);
+
+    // Khi incoming thiếu pageCount (undefined), vẫn giữ lại pages hiện có nếu gói đến có pages rỗng
+    const missingCountBook = { ...existingBook, pageCount: undefined as any, pages: [] };
+    const mergedMissing = mergeSyncedDeskItems([existingBook], [missingCountBook]);
+    expect(mergedMissing[0].pages).toHaveLength(2);
+    expect(mergedMissing[0].pageCount).toBe(2);
+  });
+
+  it('normalizes pageCount in stripItemForRealtimeBroadcast even when pageCount is undefined', () => {
+    const stripped = stripItemForRealtimeBroadcast({
+      id: 'book-2',
+      type: 'book',
+      title: 'Sách',
+      x: 0,
+      y: 0,
+      rotation: 0,
+      scale: 1,
+      zIndex: 1,
+      pageCount: undefined as any,
+      currentPageIndex: 0,
+      pages: [
+        { id: 'p1', pageNumber: 1, title: 'T1', text: 'A' },
+        { id: 'p2', pageNumber: 2, title: 'T2', text: 'B' },
+      ],
+    });
+    expect(stripped.pages).toEqual([]);
+    expect(stripped.pageCount).toBe(2);
+  });
+
+  it('authorizes SYNC_* actions only from verified host peer on guest', () => {
+    const hostSet = new Set(['host-user-1']);
+    expect(isAuthorizedSyncActionSender('SYNC_SPACE_STATE', 'host-user-1', false, hostSet)).toBe(true);
+    expect(isAuthorizedSyncActionSender('SYNC_SPACE_ITEMS', 'spoof-peer', false, hostSet)).toBe(false);
+    expect(isAuthorizedSyncActionSender('SYNC_ITEM_PAGES', undefined, false, hostSet)).toBe(false);
+    expect(isAuthorizedSyncActionSender('SYNC_SPACE_STATE', 'host-user-1', true, hostSet)).toBe(false);
+    expect(isAuthorizedSyncActionSender('ITEM_MOVE', undefined, false, hostSet)).toBe(true);
+  });
+
+  it('filters out temporary guest room spaces without dropping owned spaces', () => {
+    const ownedIds = new Set(['owned-room-id', 'personal-1']);
+    const filtered = filterSpacesForPersistence(
+      [
+        { id: 'personal-1', subject: 'Toán' },
+        { id: 'owned-room-id', subject: 'Học nhóm trực tuyến' },
+        { id: 'room-xyz', subject: 'Tự do' },
+        { id: 'other-shared', subject: 'Học nhóm trực tuyến', isEphemeralRoom: true },
+      ],
+      'room-xyz',
+      ownedIds
+    );
+    expect(filtered).toEqual([
+      { id: 'personal-1', subject: 'Toán' },
+      { id: 'owned-room-id', subject: 'Học nhóm trực tuyến' },
+    ]);
+
+    // Khi nạp lại từ localStorage (guestRoomId = null, ownedSpaceIds = undefined):
+    // chỉ loại bỏ isEphemeralRoom === true, KHÔNG loại bàn thật kể cả group_study hay bất kỳ subject nào
+    expect(
+      filterSpacesForPersistence(
+        [
+          { id: 'personal-1', subject: 'Toán' },
+          { id: 'group-study-real', subject: 'Học nhóm' },
+          { id: 'custom-subject-real', subject: 'Học nhóm trực tuyến' },
+          { id: 'temp-room', subject: 'Học nhóm trực tuyến', isEphemeralRoom: true },
+        ],
+        null
+      )
+    ).toEqual([
+      { id: 'personal-1', subject: 'Toán' },
+      { id: 'group-study-real', subject: 'Học nhóm' },
+      { id: 'custom-subject-real', subject: 'Học nhóm trực tuyến' },
+    ]);
+  });
+
+  it('does not treat owner opening own ?room=<id> on another device as guest session', () => {
+    const ownedIds = new Set(['space-owner-1']);
+
+    // Owner mở ?room=space-owner-1 ở thiết bị khác (isHost=false do thiếu localStorage)
+    expect(
+      isGuestEphemeralSession({
+        roomId: 'space-owner-1',
+        isHost: false,
+        activeSpaceId: 'space-owner-1',
+        activeSpace: { id: 'space-owner-1', isEphemeralRoom: false },
+        ownedSpaceIds: ownedIds,
+      })
+    ).toBe(false);
+
+    // Guest thực sự mở ?room=space-other (không thuộc ownedSpaceIds)
+    expect(
+      isGuestEphemeralSession({
+        roomId: 'space-other',
+        isHost: false,
+        activeSpaceId: 'space-other',
+        activeSpace: { id: 'space-other', isEphemeralRoom: true },
+        ownedSpaceIds: ownedIds,
+      })
+    ).toBe(true);
+  });
+
+  it('requests sync again only on guest when host (isPresenter) joins later', () => {
+    expect(
+      shouldGuestRequestSyncOnPresenceJoin(false, [{ id: 'host-1', isPresenter: true }], 'guest-1')
+    ).toBe(true);
+    expect(
+      shouldGuestRequestSyncOnPresenceJoin(true, [{ id: 'guest-1', isPresenter: false }], 'host-1')
+    ).toBe(false);
+    expect(
+      shouldGuestRequestSyncOnPresenceJoin(false, [{ id: 'guest-2', isPresenter: false }], 'guest-1')
+    ).toBe(false);
+    expect(
+      shouldGuestRequestSyncOnPresenceJoin(false, [{ id: 'guest-1', isPresenter: true }], 'guest-1')
+    ).toBe(false);
   });
 });

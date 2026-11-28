@@ -147,6 +147,7 @@ export interface StudySpace {
   updatedAt: string;
   lastOpenedAt?: string;
   starred?: boolean;
+  isEphemeralRoom?: boolean;
   items: DeskItem[];
   threads?: IntelineThread[];
 }

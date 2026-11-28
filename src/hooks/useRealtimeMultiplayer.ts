@@ -34,15 +34,121 @@ export type DeskAction =
   | { type: 'DRAW_STROKE'; payload: { stroke: DrawingStroke } }
   | { type: 'CLEAR_STROKES' }
   | { type: 'REMOVE_STROKE'; payload: { id: string } }
-  | { type: 'REQUEST_SPACE_STATE'; payload: { requesterId: string } }
+  | { type: 'REQUEST_SPACE_STATE'; payload: { requesterId: string; requestId?: string } }
   | { type: 'SYNC_SPACE_ITEMS'; payload: { targetId?: string; spaceId?: string; spaceName?: string; items: DeskItem[] } }
   | { type: 'SYNC_ITEM_PAGES'; payload: { targetId?: string; itemId: string; pages: import('@/types/studyspace').PageContent[]; isFirstChunk?: boolean } }
   | { type: 'SYNC_SPACE_STROKES'; payload: { targetId?: string; strokes: DrawingStroke[]; isChunk?: boolean; isFirstChunk?: boolean; chunkIndex?: number; totalChunks?: number } }
   | { type: 'SYNC_SPACE_STATE'; payload: { targetId?: string; spaceId?: string; spaceName?: string; items: DeskItem[]; strokes: DrawingStroke[] } };
 
+/**
+ * Hợp nhất danh sách vật thể từ gói đồng bộ theo `id`:
+ * giữ lại `pages` hiện có nếu gói đến là bản rút gọn (`pages` rỗng nhưng không phải `pageCount === 0`).
+ * Nếu `incoming.pageCount === 0`, coi như sách đã bị làm rỗng thật.
+ */
+export function mergeSyncedDeskItems(
+  currentItems: DeskItem[],
+  incomingItems: DeskItem[]
+): DeskItem[] {
+  const existingById = new Map<string, DeskItem>();
+  for (const item of currentItems) {
+    existingById.set(item.id, item);
+  }
+
+  return incomingItems.map((incoming) => {
+    const existing = existingById.get(incoming.id);
+    const isExplicitlyEmpty = incoming.pageCount === 0;
+    if (
+      existing &&
+      (!incoming.pages || incoming.pages.length === 0) &&
+      !isExplicitlyEmpty &&
+      existing.pages &&
+      existing.pages.length > 0
+    ) {
+      return {
+        ...incoming,
+        pages: existing.pages,
+        pageCount: incoming.pageCount ?? existing.pageCount,
+      };
+    }
+    return incoming;
+  });
+}
+
+export function shouldGuestRequestSyncOnPresenceJoin(
+  isHost: boolean,
+  newPresences: Array<{ id?: string; isPresenter?: boolean }> | undefined,
+  selfUserId: string
+): boolean {
+  if (isHost || !Array.isArray(newPresences)) return false;
+  return newPresences.some(
+    (p) => Boolean(p?.isPresenter) && p?.id !== selfUserId
+  );
+}
+
+const SYNC_AUTHORITATIVE_ACTION_TYPES = new Set([
+  'SYNC_SPACE_ITEMS',
+  'SYNC_ITEM_PAGES',
+  'SYNC_SPACE_STROKES',
+  'SYNC_SPACE_STATE',
+]);
+
+export function isAuthorizedSyncActionSender(
+  actionType: string,
+  senderId: string | undefined,
+  isHost: boolean,
+  hostPeerIds: Set<string>
+): boolean {
+  if (!SYNC_AUTHORITATIVE_ACTION_TYPES.has(actionType)) {
+    return true;
+  }
+  if (isHost) {
+    return false;
+  }
+  return Boolean(senderId && hostPeerIds.has(senderId));
+}
+
+export function filterSpacesForPersistence<
+  T extends { id: string; subject?: string; isEphemeralRoom?: boolean }
+>(
+  spacesList: T[],
+  guestRoomId: string | null,
+  ownedSpaceIds?: Set<string>
+): T[] {
+  return spacesList.filter((s) => {
+    if (s.isEphemeralRoom) return false;
+    if (ownedSpaceIds?.has(s.id)) return true;
+    return guestRoomId ? s.id !== guestRoomId : true;
+  });
+}
+
+export function isGuestEphemeralSession(params: {
+  roomId: string | null;
+  isHost: boolean;
+  activeSpaceId: string;
+  activeSpace?: { id: string; isEphemeralRoom?: boolean } | null;
+  ownedSpaceIds: Set<string>;
+}): boolean {
+  const { roomId, isHost, activeSpaceId, activeSpace, ownedSpaceIds } = params;
+  if (!roomId || isHost) return false;
+  if (activeSpace && !activeSpace.isEphemeralRoom && ownedSpaceIds.has(activeSpace.id)) {
+    return false;
+  }
+  if (ownedSpaceIds.has(roomId) && activeSpaceId === roomId && !activeSpace?.isEphemeralRoom) {
+    return false;
+  }
+  return Boolean(activeSpace?.isEphemeralRoom || activeSpaceId === roomId);
+}
+
 export function stripItemForRealtimeBroadcast(item: DeskItem): DeskItem {
+  const normalizedPageCount =
+    typeof item.pageCount === 'number'
+      ? item.pageCount
+      : item.pages
+      ? item.pages.length
+      : 0;
   const safeItem: DeskItem = {
     ...item,
+    pageCount: normalizedPageCount,
     pages: [],
   };
   if (item.voiceNoteData?.audioBlob && item.voiceNoteData.audioBlob.length > 50_000) {
@@ -156,6 +262,9 @@ export function useRealtimeMultiplayer(
   });
 
   const channelRef = useRef<RealtimeChannel | null>(null);
+  const handledRequestIdsRef = useRef<Set<string>>(new Set());
+  const hasReceivedSyncRef = useRef<boolean>(false);
+  const hostPeerIdsRef = useRef<Set<string>>(new Set());
   const userId = useRef<string>(`user-${Math.random().toString(36).substring(2, 9)}`).current;
   const localAvatarColor = useRef<string>(
     PRESET_AVATAR_COLORS[Math.floor(Math.random() * PRESET_AVATAR_COLORS.length)]
@@ -247,9 +356,13 @@ export function useRealtimeMultiplayer(
       }>();
 
       const peerList: PeerUser[] = [];
+      const nextHostIds = new Set<string>();
       Object.keys(state).forEach((key) => {
+        const userState = state[key]?.[0];
+        if (userState && (userState.isPresenter || userState.role === 'owner')) {
+          nextHostIds.add(userState.id || key);
+        }
         if (key !== userId) {
-          const userState = state[key]?.[0];
           if (userState) {
             peerList.push({
               id: key,
@@ -265,22 +378,54 @@ export function useRealtimeMultiplayer(
         }
       });
 
+      hostPeerIdsRef.current = nextHostIds;
       setPeers(peerList);
     });
 
-    // 1b. Presence Join: When a new peer enters
+    let retryCount = 0;
+    const retryTimers: ReturnType<typeof setTimeout>[] = [];
+    const clearRetryTimers = () => {
+      while (retryTimers.length > 0) {
+        const t = retryTimers.pop();
+        if (t) clearTimeout(t);
+      }
+    };
+
+    const sendSyncRequest = (force = false) => {
+      if ((!force && hasReceivedSyncRef.current) || !channelRef.current) return;
+      retryCount += 1;
+      channelRef.current.send({
+        type: 'broadcast',
+        event: 'desk_action',
+        payload: {
+          type: 'REQUEST_SPACE_STATE',
+          payload: {
+            requesterId: userId,
+            requestId: `${userId}-${Date.now()}-${retryCount}`,
+          }
+        }
+      });
+    };
+
+    const scheduleGuestSyncRetries = () => {
+      clearRetryTimers();
+      hasReceivedSyncRef.current = false;
+      sendSyncRequest(true);
+      retryTimers.push(setTimeout(() => sendSyncRequest(), 1200));
+      retryTimers.push(setTimeout(() => sendSyncRequest(), 2800));
+    };
+
+    // 1b. Presence Join: cập nhật danh sách Host hợp lệ; khi Host vào sau hoặc reload, Guest khởi động lại lịch retry
     channel.on('presence', { event: 'join' }, ({ key, newPresences }: any) => {
-      const newPeer = newPresences?.[0];
-      const peerId = newPeer?.id || key;
-      if (peerId !== userId && isHost) {
-        // Automatically sync host's canvas to newly joined peer (immediate + retry)
-        onRequestSpaceStateRef.current?.(peerId);
-        setTimeout(() => {
-          onRequestSpaceStateRef.current?.(peerId);
-        }, 500);
-        setTimeout(() => {
-          onRequestSpaceStateRef.current?.(peerId);
-        }, 1400);
+      if (Array.isArray(newPresences)) {
+        for (const p of newPresences) {
+          if (p && (p.isPresenter || p.role === 'owner')) {
+            hostPeerIdsRef.current.add(p.id || key);
+          }
+        }
+      }
+      if (shouldGuestRequestSyncOnPresenceJoin(isHost, newPresences, userId)) {
+        scheduleGuestSyncRetries();
       }
     });
 
@@ -312,8 +457,33 @@ export function useRealtimeMultiplayer(
       }
 
       if (action.type === 'REQUEST_SPACE_STATE') {
+        if (!isHost) return;
+        const reqId = action.payload.requestId || `legacy:${action.payload.requesterId}`;
+        if (handledRequestIdsRef.current.has(reqId)) {
+          return;
+        }
+        if (handledRequestIdsRef.current.size > 200) {
+          handledRequestIdsRef.current.clear();
+        }
+        handledRequestIdsRef.current.add(reqId);
         onRequestSpaceStateRef.current?.(action.payload.requesterId);
         return;
+      }
+
+      if (
+        !isAuthorizedSyncActionSender(
+          action.type,
+          (action as any).senderId,
+          isHost,
+          hostPeerIdsRef.current
+        )
+      ) {
+        return;
+      }
+
+      if (action.type === 'SYNC_SPACE_ITEMS' || action.type === 'SYNC_SPACE_STATE') {
+        hasReceivedSyncRef.current = true;
+        clearRetryTimers();
       }
 
       onDeskActionRef.current?.(action);
@@ -349,25 +519,9 @@ export function useRealtimeMultiplayer(
           joinedAt: Date.now()
         });
 
-        // If guest, request initial state with retry
+        // If guest, request initial state with ack-based retry
         if (!isHost) {
-          const sendReq = () => {
-            if (channelRef.current) {
-              channelRef.current.send({
-                type: 'broadcast',
-                event: 'desk_action',
-                payload: {
-                  type: 'REQUEST_SPACE_STATE',
-                  payload: { requesterId: userId }
-                }
-              });
-            }
-          };
-
-          sendReq();
-          setTimeout(sendReq, 600);
-          setTimeout(sendReq, 1500);
-          setTimeout(sendReq, 3000);
+          scheduleGuestSyncRetries();
         }
       } else {
         setIsConnected(false);
@@ -375,6 +529,9 @@ export function useRealtimeMultiplayer(
     });
 
     return () => {
+      clearRetryTimers();
+      hasReceivedSyncRef.current = false;
+      hostPeerIdsRef.current.clear();
       try {
         channel.untrack();
         channel.unsubscribe();
@@ -432,12 +589,16 @@ export function useRealtimeMultiplayer(
       lastItemMoveRef.current = { id: action.payload.id, time: now };
     }
 
+    const outgoingPayload = SYNC_AUTHORITATIVE_ACTION_TYPES.has(action.type)
+      ? { ...action, senderId: userId }
+      : action;
+
     channelRef.current.send({
       type: 'broadcast',
       event: 'desk_action',
-      payload: action
+      payload: outgoingPayload
     });
-  }, [isConnected]);
+  }, [isConnected, userId]);
 
   // Broadcast camera transform for presenter follow
   const broadcastCamera = useCallback((camera: { x: number; y: number; scale: number; rotation: number }) => {
