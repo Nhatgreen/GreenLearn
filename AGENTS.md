@@ -1065,4 +1065,11 @@ Tài liệu này lưu giữ toàn bộ các quy tắc, quyết định kiến tr
     - Toàn bộ các interval phát mô phỏng audio trong `VoiceNoteItem` và `VoiceNoteRecordModal` bắt buộc được lưu trữ qua `useRef` và dọn dẹp (`clearInterval`) khi dừng, tạm dừng hoặc unmount.
     - Tự động gọi `URL.revokeObjectURL(blobUrl)` khi đóng modal ghi âm hoặc hủy bản ghi âm để giải phóng bộ nhớ nhị phân khỏi RAM trình duyệt.
 
+* **Quy Chuẩn Chỉ Báo Đồng Bộ Đám Mây & Auto-Save Bền Vững (Cloud Sync Indicator & Reliable Auto-Save Standard):**
+  * **Không dùng nút "Lưu" thủ công bắt buộc:** GreenLearn sử dụng auto-save debounce `600ms` kết hợp chỉ báo đám mây gọn nhẹ (`CloudSyncIndicator` trên `TopLeftNav`) hiển thị 4 trạng thái: Cục bộ (chế độ Khách), `Đang đồng bộ...`, `Đã lưu Cloud`, và `Lỗi — Bấm thử lại` (nền đỏ nhẹ, cho phép bấm đồng bộ lại tức thì).
+  * **Báo lỗi thật từ Service (`StudySpaceService`):** Các hàm ghi Cloud (`saveSpace`, `upsertItems`, `saveStrokes`, `saveThreads`) bắt buộc kiểm tra `{ error }` trả về từ Supabase và `throw Error` thay vì nuốt lỗi bằng `try/catch`, bảo đảm `saveStatus` phản ánh trung thực trạng thái đồng bộ.
+  * **Chống mất thao tác cuối & Hàng đợi Offline (`OfflineQueue`):**
+    - Flush đồng bộ tức thì vào `localStorage` và kích hoạt đẩy Cloud khi xảy ra `beforeunload`, `pagehide`, `visibilitychange` (`hidden`), khi bấm logo về trang chủ, hoặc trước khi `switchSpace` sang bàn khác.
+    - Khi ngoại tuyến hoặc lưu Cloud thất bại, xếp tác vụ đã chống trùng lặp (`dedupeKey`) vào `OfflineQueue` (hỗ trợ cả `document_pages` với `onConflict: 'document_id,page_number'`), tự động flush + đồng bộ lại khi sự kiện `online` kích hoạt, và gọi `OfflineQueue.clearForSpace(spaceId)` sau khi đồng bộ trực tiếp thành công.
+
 

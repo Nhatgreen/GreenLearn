@@ -4,6 +4,26 @@
 
 ---
 
+## 2026-11-29 00:47 — uncommitted (Triển Khai Thiết Kế C: Đồng Bộ Ảnh Trang Sách Qua Storage + Lazy Load)
+- **Task:** Đồng bộ hình ảnh các trang sách PDF (kèm chữ) cho bạn học trong phòng nhóm qua Supabase Storage (`documents` bucket), Signed URL 1 giờ, nén WebP/JPEG, tải lười trang đang mở `N, N+1` và tự động dọn file khi đóng phòng/xóa sách.
+- **Changed:**
+  - `src/services/RoomBookImageService.ts` *(mới)*: Nén ảnh trang xuống tối đa `1100px` WebP/JPEG, upload lên `{userId}/rooms/{roomId}/{itemId}/page-{n}.{ext}` (batch 5 trang), tạo & cache Signed URL 1 giờ (`createSignedUrls`), helper `getVisibleAndPrefetchPageNumbers`, `mergePageUrlsIntoPages`, `mergeIncomingPageChunks`, và dọn file `cleanupRoomFiles` / `cleanupItemFiles` / `cleanupStaleRoomFiles`.
+  - `src/services/RoomBookImageService.test.ts` *(mới)*: Unit tests cho path builder, lazy-load page calculation và merge URL/text chunks.
+  - `src/hooks/useRealtimeMultiplayer.ts` & `src/hooks/useRealtimeMultiplayer.test.ts`: Thêm `REQUEST_PAGE`, `PAGE_URLS`, và bảo vệ `PAGE_URLS` qua `isAuthorizedSyncActionSender`.
+  - `src/context/StudySpaceContext.tsx`: Tích hợp `requestVisiblePagesForItem` khi nhận sách/lật trang, Host xử lý `REQUEST_PAGE` để upload & trả `PAGE_URLS`, giữ ảnh khi ghép `SYNC_ITEM_PAGES`, và dọn ảnh tạm khi Host rời phòng/xóa sách hoặc dọn file mồ côi khi đăng nhập lại.
+- **Verified by:** `npx tsc --noEmit` (pass), `pnpm test` (pass), `pnpm run docs:index`, `pnpm run docs:check` (pass).
+
+## 2026-11-29 00:46 — uncommitted (Chỉ Báo Đồng Bộ Cloud Trên TopLeftNav & Vá Auto-Save Bền Vững — Phương Án 1)
+- **Task:** Triển khai Phương án 1 theo chốt của Sếp: thay vì nút "Lưu" thủ công, hiển thị icon trạng thái đồng bộ Cloud gọn nhẹ trên `TopLeftNav`, vá báo lỗi thật ở `StudySpaceService`, flush khi đóng trang/chuyển bàn và nối `OfflineQueue`.
+- **Changed:**
+  - `src/services/StudySpaceService.ts`: Kiểm tra `{ error }` và ném lỗi thật ở `saveSpace`, `upsertItems`, `saveStrokes`, `saveThreads`; thêm `enqueueOfflineSync` dùng chung helper mapping dòng DB.
+  - `src/services/OfflineQueue.ts`: Hỗ trợ bảng `document_pages` (`onConflict`), chống trùng lặp theo `dedupeKey`, thêm `clearForSpace(spaceId)` và callback `onFlushed` cho `initAutoFlush`.
+  - `src/context/StudySpaceContext.tsx`: Dùng refs tránh stale closure, nối `OfflineQueue` khi lỗi/offline, giữ trạng thái `'error'` bền vững để bấm thử lại hoặc tự phục hồi khi có mạng (`online`), flush đồng bộ khi `beforeunload`/`pagehide`/`visibilitychange` và trước khi `switchSpace`, chặn unhandled rejection ở `createSpace`/`createSpaceFromTemplate`/`removeDeskItem`.
+  - `src/components/hud/TopLeftNav.tsx`: Thêm `CloudSyncIndicator` hiển thị trạng thái Cục bộ / `Đang đồng bộ...` / `Đã lưu Cloud` / `Lỗi — Bấm thử lại`, và flush trước khi bấm logo về trang chủ.
+  - `src/services/StudySpaceSync.test.ts`, `src/components/hud/TopLeftNav.test.tsx`, `src/context/StudySpaceCloudSync.test.tsx`, `src/context/StudySpaceContext.test.tsx`: Bổ sung unit test cho toàn bộ luồng đồng bộ, lỗi, flush và UI.
+  - `AGENTS.md`, `docs/ai/06_UI_MAP.md`, `docs/ai/07_STATE_AND_DATAFLOW.md`, `docs/ai/10_DECISIONS.md`, `docs/ai/11_CHANGELOG.md`, `docs/ai/SNAPSHOT.md`, `docs/ai/00_INDEX.md`.
+- **Verified by:** `npx tsc --noEmit` (pass), `pnpm test` (43/43 files, 210/210 tests pass), `pnpm run docs:index` & `pnpm run docs:check` (pass).
+
 ## 2026-11-29 00:43 — uncommitted (Hoàn Thiện Đồng Bộ Sách & Bảo Vệ Dữ Liệu Phòng Học Nhóm)
 - **Task:** Sửa toàn diện các lỗi đồng bộ sách và bảo vệ dữ liệu chủ bàn / Guest trên nhánh `fix/room-book-sync` rồi merge lên `main`.
 - **Changed:**

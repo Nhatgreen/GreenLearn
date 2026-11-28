@@ -1,17 +1,16 @@
-# SNAPSHOT.md — Bản Tiêu Hóa Dự Án Toàn Diện ViTudy
+# SNAPSHOT.md — Bản Tiêu Hóa Dự Án Toàn Diện GreenLearn (ViTudy)
 
-> **Commit Hash:** `Current Working Tree (Production Ready)` | **Ngày cập nhật:** `2026-11-08` | **Tác giả:** Senior Staff Engineer
+> **Commit Hash:** `Current Working Tree (Production Ready)` | **Ngày cập nhật:** `2026-11-29` | **Tác giả:** Senior Staff Engineer
 
 ---
 
 ## 1. Tóm Tắt Dự Án & Sức Khỏe Repo (Health Summary)
-* **Định nghĩa (5 dòng):** ViTudy là không gian học thức số hóa tích hợp AI mô phỏng mặt bàn thực tế theo góc nhìn 2.5D kết hợp giao diện HUD kiểu kính VR. Nền tảng kết hợp động cơ xử lý học thuật độc lập không tốn phí (Non-AI: OCR, TextRank, Cloze Quiz, Flashcard), cổng kết nối đa mô hình AI (ChatGPT Codex, Gemini BYOK, OpenAI System) qua tiền tệ ViToken, và chợ tri thức KnowInherit 85/15.
-* **Giai đoạn phát triển:** Hoàn thành toàn diện: Chuẩn monochromatic, Zero-Emoji 100% SVG, Sách 980x640 da nâu, Hook tương tác xoay 360° `useDeskItemInteraction`, Nét vẽ in-document bám vật thể, Chế độ tập trung đọc Focus Mode tự động thu gọn 5 cụm HUD độc lập kèm lẫy kéo gắn liền, Chợ tài liệu với Điểm AI & Xem thử, Modal Chuỗi điểm danh với đếm ngược, Biểu tượng ngọn lửa chuỗi ôm trọn số ngày, và Thẻ Trắc Nghiệm Tương Tác 3D Lật Mặt (`ExamQuizCard`) kích thước 380x490 màu pastel với máy trạng thái lật 2 giai đoạn không để lại khung đen rỗng.
+* **Định nghĩa (5 dòng):** GreenLearn (ViTudy) là không gian học thức số hóa tích hợp AI mô phỏng mặt bàn thực tế theo góc nhìn 2.5D kết hợp giao diện HUD hiện đại (bảng màu Trắng/Slate + điểm nhấn Xanh Lá `#16A34A`). Nền tảng kết hợp động cơ xử lý học thuật độc lập không tốn phí (Non-AI: OCR, TextRank, Cloze Quiz, Flashcard), cổng kết nối đa mô hình AI (ChatGPT Codex, Gemini BYOK, OpenAI System), học nhóm Realtime + WebRTC Voice Chat, và tích hợp MCP Antigravity.
+* **Giai đoạn phát triển:** Hoàn thiện toàn diện bàn học 2.5D, đa vật thể (Sách 980x640, Tờ giấy/Đề thi A4, Sticky Note, Code Block, Mind Map, Bảng tính, Slide, Voice Note Zalo, Sticker), đồng bộ Supabase Cloud + `OfflineQueue` có chỉ báo `CloudSyncIndicator` trên `TopLeftNav`, học nhóm Realtime & WebRTC Voice Chat, và MCP Server đọc/ghi an toàn.
 * **Sức khỏe Repo (Health):**
-  * `Build`: **Pass** (`pnpm run build:pages` biên dịch sạch 100%, xuất tĩnh `out/` sẵn sàng GitHub Pages).
-  * `Docs Check`: **Pass** (`pnpm run docs:check` hợp lệ, 82 symbols hợp lệ).
-  * `Chrome DevTools Automated Test`: **Pass** (`node scripts/test-exam-quiz-card.mjs` đạt 100% 6 kịch bản kiểm thử, chụp 5 ảnh bằng chứng).
-  * `Server`: **Running** (`http://localhost:3000` 200 OK).
+  * `TypeScript`: **Pass** (`npx tsc --noEmit` 0 lỗi).
+  * `Unit Tests`: **Pass** (`pnpm test` 43/43 files, 210/210 tests pass).
+  * `Docs Check`: **Pass** (`pnpm run docs:index` & `pnpm run docs:check`).
 
 ---
 

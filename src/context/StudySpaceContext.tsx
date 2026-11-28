@@ -28,6 +28,12 @@ import {
   computeUnchangedPageItemIds,
   markDeskPagesSaved,
 } from '@/hooks/useDeskRealtimeSync';
+import {
+  RoomBookImageService,
+  getVisibleAndPrefetchPageNumbers,
+  mergePageUrlsIntoPages,
+  mergeIncomingPageChunks,
+} from '@/services/RoomBookImageService';
 
 export interface CreationPlacementTemplate {
   itemType?: import('@/types/studyspace').ItemType;
@@ -350,6 +356,42 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   }, [activeSpaceId]);
 
   const broadcastDeskActionRef = useRef<(action: DeskAction) => void>(() => {});
+  const userIdRef = useRef<string | null>(null);
+  userIdRef.current = user?.id || null;
+  const multiplayerRoomIdRef = useRef<string | null>(null);
+  const isMultiplayerHostRef = useRef<boolean>(false);
+  const multiplayerUserIdRef = useRef<string>('');
+  const requestedPageKeysRef = useRef<Map<string, number>>(new Map());
+
+  const requestVisiblePagesForItem = useCallback((item: DeskItem) => {
+    const rId = multiplayerRoomIdRef.current;
+    const reqUid = multiplayerUserIdRef.current;
+    if (!rId || isMultiplayerHostRef.current || !reqUid) return;
+    if (item.type !== 'book' && item.type !== 'paper') return;
+
+    const needed = getVisibleAndPrefetchPageNumbers(item, 2);
+    if (needed.length === 0) return;
+
+    const now = Date.now();
+    const toFetch = needed.filter((pNum) => {
+      const k = `${rId}:${item.id}:${pNum}`;
+      const last = requestedPageKeysRef.current.get(k) || 0;
+      if (now - last < 10_000) return false;
+      requestedPageKeysRef.current.set(k, now);
+      return true;
+    });
+
+    if (toFetch.length > 0) {
+      broadcastDeskActionRef.current({
+        type: 'REQUEST_PAGE',
+        payload: {
+          requesterId: reqUid,
+          itemId: item.id,
+          pageNumbers: toFetch,
+        },
+      });
+    }
+  }, []);
 
   const currentUserName = profile?.display_name 
     || (typeof window !== 'undefined' ? (localStorage.getItem('greenlearn_nickname') || localStorage.getItem('vitudy_nickname')) : '') 
@@ -391,6 +433,12 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
               items: s.items.map(it => it.id === id ? { ...it, currentPageIndex: pageIndex } : it)
             };
           }));
+          const turnedItem = spacesRef.current
+            .find(s => s.id === curSpaceId)
+            ?.items.find(it => it.id === id);
+          if (turnedItem) {
+            requestVisiblePagesForItem({ ...turnedItem, currentPageIndex: pageIndex });
+          }
           break;
         }
         case 'ADD_ITEM': {
@@ -403,6 +451,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
               items: [...s.items, item]
             };
           }));
+          requestVisiblePagesForItem(item);
           break;
         }
         case 'DELETE_ITEM': {
@@ -486,6 +535,9 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
                 return [newSharedSpace, ...prev];
               }
             });
+            for (const it of mergedForRef) {
+              requestVisiblePagesForItem(it);
+            }
           }
           break;
         }
@@ -494,17 +546,11 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           const targetId = activeSpaceIdRef.current;
           if (!itemId || !Array.isArray(chunkPages)) break;
 
-          const mergePages = (existingPages: PageContent[] = []) => {
-            if (isFirstChunk) return [...chunkPages];
-            const byPageNum = new Map<number, PageContent>();
-            for (const p of existingPages) byPageNum.set(p.pageNumber, p);
-            for (const p of chunkPages) byPageNum.set(p.pageNumber, p);
-            return Array.from(byPageNum.values()).sort((a, b) => a.pageNumber - b.pageNumber);
-          };
-
           if (syncedRemoteSpaceRef.current) {
             syncedRemoteSpaceRef.current.items = syncedRemoteSpaceRef.current.items.map((it) =>
-              it.id === itemId ? { ...it, pages: mergePages(it.pages) } : it
+              it.id === itemId
+                ? { ...it, pages: mergeIncomingPageChunks(it.pages, chunkPages, isFirstChunk) }
+                : it
             );
           }
           setSpaces((prev) =>
@@ -514,7 +560,68 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
                 : {
                     ...s,
                     items: s.items.map((it) =>
-                      it.id === itemId ? { ...it, pages: mergePages(it.pages) } : it
+                      it.id === itemId
+                        ? { ...it, pages: mergeIncomingPageChunks(it.pages, chunkPages, isFirstChunk) }
+                        : it
+                    ),
+                  }
+            )
+          );
+          break;
+        }
+        case 'REQUEST_PAGE': {
+          if (!isMultiplayerHostRef.current) break;
+          const { requesterId, itemId, pageNumbers } = action.payload;
+          const hostUid = userIdRef.current;
+          const rId = multiplayerRoomIdRef.current;
+          if (!hostUid || !rId || !itemId || !Array.isArray(pageNumbers) || pageNumbers.length === 0) {
+            break;
+          }
+          const curSpace =
+            spacesRef.current.find((s) => s.id === curSpaceId) || spacesRef.current[0];
+          const targetItem = curSpace?.items.find((it) => it.id === itemId);
+          if (!targetItem || !targetItem.pages || targetItem.pages.length === 0) break;
+
+          void RoomBookImageService.ensureUploadedAndSignedUrls({
+            userId: hostUid,
+            roomId: rId,
+            itemId,
+            pages: targetItem.pages,
+            pageNumbers: pageNumbers.slice(0, 6),
+          }).then((urls) => {
+            if (Object.keys(urls).length > 0) {
+              broadcastDeskActionRef.current({
+                type: 'PAGE_URLS',
+                payload: {
+                  targetId: requesterId,
+                  itemId,
+                  urls,
+                },
+              });
+            }
+          });
+          break;
+        }
+        case 'PAGE_URLS': {
+          const { itemId, urls } = action.payload;
+          const targetId = activeSpaceIdRef.current;
+          if (!itemId || !urls || typeof urls !== 'object') break;
+
+          if (syncedRemoteSpaceRef.current) {
+            syncedRemoteSpaceRef.current.items = syncedRemoteSpaceRef.current.items.map((it) =>
+              it.id === itemId ? { ...it, pages: mergePageUrlsIntoPages(it.pages || [], urls) } : it
+            );
+          }
+          setSpaces((prev) =>
+            prev.map((s) =>
+              s.id !== targetId
+                ? s
+                : {
+                    ...s,
+                    items: s.items.map((it) =>
+                      it.id === itemId
+                        ? { ...it, pages: mergePageUrlsIntoPages(it.pages || [], urls) }
+                        : it
                     ),
                   }
             )
@@ -585,6 +692,9 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
                 return [newSharedSpace, ...prev];
               }
             });
+            for (const it of mergedForRef) {
+              requestVisiblePagesForItem(it);
+            }
           }
           if (Array.isArray(remoteStrokes)) {
             setStrokes([...remoteStrokes]);
@@ -595,7 +705,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     } finally {
       isApplyingRemoteAction.current = false;
     }
-  }, []);
+  }, [requestVisiblePagesForItem]);
 
   const handleRequestSpaceState = useCallback((requesterId?: string) => {
     const curSpace = spacesRef.current.find(s => s.id === activeSpaceIdRef.current) || spacesRef.current[0];
@@ -730,10 +840,25 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     setIsFollowPresenter
   } = realtimeMultiplayer;
 
+  multiplayerRoomIdRef.current = multiplayerRoomId;
+  isMultiplayerHostRef.current = isMultiplayerHost;
+  multiplayerUserIdRef.current = realtimeMultiplayer.userId;
+
+  useEffect(() => {
+    if (status === 'authenticated' && user?.id) {
+      void RoomBookImageService.cleanupStaleRoomFiles(multiplayerRoomIdRef.current);
+    }
+  }, [status, user?.id]);
+
   const leaveMultiplayerRoom = useCallback(() => {
     const leftRoomId = multiplayerRoomId;
+    const wasHost = Boolean(leftRoomId && isMultiplayerHost);
     const wasGuest = Boolean(leftRoomId && !isMultiplayerHost);
     rawLeaveMultiplayerRoom();
+
+    if (wasHost && leftRoomId) {
+      void RoomBookImageService.cleanupRoomFiles(leftRoomId);
+    }
 
     if (wasGuest && leftRoomId) {
       syncedRemoteSpaceRef.current = null;
@@ -1198,8 +1323,6 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   isLoadedRef.current = isLoaded;
   const statusRef = useRef(status);
   statusRef.current = status;
-  const userIdRef = useRef<string | undefined>(user?.id);
-  userIdRef.current = user?.id;
   const saveDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasPendingLocalChangesRef = useRef(false);
@@ -2339,9 +2462,16 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     if (!isApplyingRemoteAction.current) {
       broadcastDeskActionRef.current({ type: 'PAGE_TURN', payload: { id, pageIndex: nextIndex } });
     }
+    const targetItem = spacesRef.current
+      .find(s => s.id === activeSpaceId)
+      ?.items.find(it => it.id === id);
+    if (targetItem) {
+      requestVisiblePagesForItem({ ...targetItem, currentPageIndex: nextIndex });
+    }
   };
 
   const setBookPage = (id: string, pageIndex: number) => {
+    let clampedIndex = pageIndex;
     setSpaces(sList =>
       sList.map(s => {
         if (s.id !== activeSpaceId) return s;
@@ -2350,6 +2480,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           items: s.items.map(item => {
             if (item.id !== id) return item;
             const targetPage = Math.min(Math.max(0, pageIndex), (item.pageCount || 1) - 1);
+            clampedIndex = targetPage;
             return { ...item, currentPageIndex: targetPage };
           })
         };
@@ -2357,6 +2488,12 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     );
     if (!isApplyingRemoteAction.current) {
       broadcastDeskActionRef.current({ type: 'PAGE_TURN', payload: { id, pageIndex } });
+    }
+    const targetItem = spacesRef.current
+      .find(s => s.id === activeSpaceId)
+      ?.items.find(it => it.id === id);
+    if (targetItem) {
+      requestVisiblePagesForItem({ ...targetItem, currentPageIndex: clampedIndex });
     }
   };
 
@@ -3363,6 +3500,9 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     if (!isApplyingRemoteAction.current && isViewerSession()) return;
     if (status === 'authenticated' && !isMultiplayerGuestRef.current) {
       StudySpaceService.deleteItem(id).catch(() => {});
+      if (isMultiplayerHost && multiplayerRoomId) {
+        void RoomBookImageService.cleanupItemFiles(multiplayerRoomId, id);
+      }
     }
     setSpaces(sList =>
       sList.map(s => {

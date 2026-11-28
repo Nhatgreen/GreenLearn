@@ -2,7 +2,7 @@
 
 > **Commit Hash:** `Current Working Tree`  
 > **Cập nhật lần cuối:** `2026-11-29`  
-> **Trạng thái Codebase:** Hoàn thiện đồng bộ sách nhiều trang & bảo vệ dữ liệu phòng học nhóm (`mergeSyncedDeskItems`, chống giả mạo `SYNC_*`, cô lập `isEphemeralRoom`, `ownedSpaceIdsRef`); 40/40 test suites pass (200/200 tests), `tsc` pass, `docs:check` pass.
+> **Trạng thái Codebase:** Hoàn thiện Thiết kế C (đồng bộ ảnh trang sách PDF trong phòng học nhóm qua Supabase Storage + Signed URL + tải lười N, N+1, nén WebP/JPEG, tự dọn file khi đóng phòng) cùng Chỉ báo đồng bộ Cloud & OfflineQueue; `tsc` pass, `vitest` pass, `docs:check` pass.
 
 ---
 

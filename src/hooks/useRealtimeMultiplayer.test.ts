@@ -269,12 +269,15 @@ describe('useRealtimeMultiplayer', () => {
     expect(stripped.pageCount).toBe(2);
   });
 
-  it('authorizes SYNC_* actions only from verified host peer on guest', () => {
+  it('authorizes SYNC_* and PAGE_URLS actions only from verified host peer on guest', () => {
     const hostSet = new Set(['host-user-1']);
     expect(isAuthorizedSyncActionSender('SYNC_SPACE_STATE', 'host-user-1', false, hostSet)).toBe(true);
+    expect(isAuthorizedSyncActionSender('PAGE_URLS', 'host-user-1', false, hostSet)).toBe(true);
+    expect(isAuthorizedSyncActionSender('PAGE_URLS', 'spoof-peer', false, hostSet)).toBe(false);
     expect(isAuthorizedSyncActionSender('SYNC_SPACE_ITEMS', 'spoof-peer', false, hostSet)).toBe(false);
     expect(isAuthorizedSyncActionSender('SYNC_ITEM_PAGES', undefined, false, hostSet)).toBe(false);
     expect(isAuthorizedSyncActionSender('SYNC_SPACE_STATE', 'host-user-1', true, hostSet)).toBe(false);
+    expect(isAuthorizedSyncActionSender('REQUEST_PAGE', undefined, true, hostSet)).toBe(true);
     expect(isAuthorizedSyncActionSender('ITEM_MOVE', undefined, false, hostSet)).toBe(true);
   });
 

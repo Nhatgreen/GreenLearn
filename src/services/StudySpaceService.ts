@@ -1,6 +1,7 @@
 import { getSupabase } from '@/lib/supabase';
 import { StudySpace, DeskItem, DrawingStroke, IntelineThread, PageContent } from '@/types/studyspace';
 import { Database, Json } from '@/types/database.types';
+import { OfflineQueue } from './OfflineQueue';
 
 type DeskDocumentRow = Database['public']['Tables']['desk_documents']['Row'];
 type DeskDocumentInsert = Database['public']['Tables']['desk_documents']['Insert'];
@@ -86,6 +87,45 @@ export function rowToDeskItem(row: DeskDocumentRow, pages: PageContent[] = []): 
     presentationData: row.item_type === 'presentation' && row.exam_data ? (row.exam_data as any) : undefined,
     voiceNoteData: row.item_type === 'voice_note' && row.exam_data ? (row.exam_data as any) : undefined,
     updatedAt: row.updated_at || undefined,
+  };
+}
+
+const PAGE_UPSERT_BATCH_SIZE = 25;
+
+function pageToRow(page: PageContent, documentId: string) {
+  return {
+    id: page.id.includes('-') && page.id.length === 36 ? page.id : undefined,
+    document_id: documentId,
+    page_number: page.pageNumber,
+    title: page.title ? page.title.replace(/\u0000/g, '') : null,
+    content: (page.text || '').replace(/\u0000/g, ''),
+  };
+}
+
+function strokeToRow(stroke: DrawingStroke, spaceId: string, authorId?: string) {
+  return {
+    id: stroke.id.includes('-') && stroke.id.length === 36 ? stroke.id : undefined,
+    space_id: spaceId,
+    author_id: authorId || null,
+    color: stroke.color,
+    width: stroke.width,
+    is_highlighter: stroke.isHighlighter ?? false,
+    points: stroke.points as unknown as Json,
+    attached_to_item_id: stroke.attachedToItemId || null,
+  };
+}
+
+function threadToRow(thread: IntelineThread, spaceId: string) {
+  return {
+    id: thread.id.includes('-') && thread.id.length === 36 ? thread.id : undefined,
+    space_id: spaceId,
+    source_item_id: thread.sourceItemId,
+    source_page_number: thread.sourcePageNumber,
+    selected_text: thread.selectedText,
+    source_offset: (thread.sourceOffset as unknown as Json) || null,
+    target_sticky_id: thread.targetStickyId,
+    question: thread.question,
+    answer: thread.answer,
   };
 }
 
@@ -216,16 +256,16 @@ export class StudySpaceService {
     const supabase = getSupabase();
     if (!supabase || !userId) return;
 
-    try {
-      await supabase.from('study_spaces').upsert({
-        id: space.id,
-        owner_id: userId,
-        name: space.name,
-        subject: space.subject,
-        updated_at: new Date().toISOString(),
-      });
-    } catch (err) {
-      console.warn('Lỗi saveSpace:', err);
+    const { error } = await supabase.from('study_spaces').upsert({
+      id: space.id,
+      owner_id: userId,
+      name: space.name,
+      subject: space.subject,
+      updated_at: new Date().toISOString(),
+    });
+    if (error) {
+      console.warn('Lỗi saveSpace:', error);
+      throw new Error(error.message || 'Lỗi lưu bàn học lên Cloud');
     }
   }
 
@@ -280,39 +320,30 @@ export class StudySpaceService {
     const supabase = getSupabase();
     if (!supabase || !spaceId || items.length === 0) return;
 
-    try {
-      const rows = items.map(item => deskItemToRow(item, spaceId));
-      const { error: docError } = await supabase.from('desk_documents').upsert(rows);
-      if (docError) {
-        console.warn('Lỗi upsert desk_documents:', docError);
-      }
+    const rows = items.map(item => deskItemToRow(item, spaceId));
+    const { error: docError } = await supabase.from('desk_documents').upsert(rows);
+    if (docError) {
+      console.warn('Lỗi upsert desk_documents:', docError);
+      throw new Error(docError.message || 'Lỗi lưu tài liệu lên Cloud');
+    }
 
-      // Upsert document pages theo batch 25 trang, bỏ qua nếu nội dung trang chưa đổi
-      const PAGE_BATCH_SIZE = 25;
-      for (const item of items) {
-        if (options?.skipPagesForItemIds?.has(item.id)) continue;
-        if (item.pages && item.pages.length > 0) {
-          const pageRows = item.pages.map(p => ({
-            id: p.id.includes('-') && p.id.length === 36 ? p.id : undefined,
-            document_id: item.id,
-            page_number: p.pageNumber,
-            title: p.title ? p.title.replace(/\u0000/g, '') : null,
-            content: (p.text || '').replace(/\u0000/g, ''),
-          }));
+    // Upsert document pages theo batch 25 trang, bỏ qua nếu nội dung trang chưa đổi
+    for (const item of items) {
+      if (options?.skipPagesForItemIds?.has(item.id)) continue;
+      if (item.pages && item.pages.length > 0) {
+        const pageRows = item.pages.map(p => pageToRow(p, item.id));
 
-          for (let i = 0; i < pageRows.length; i += PAGE_BATCH_SIZE) {
-            const batch = pageRows.slice(i, i + PAGE_BATCH_SIZE);
-            const { error: pageError } = await supabase
-              .from('document_pages')
-              .upsert(batch, { onConflict: 'document_id,page_number' });
-            if (pageError) {
-              console.warn('Lỗi upsert document_pages:', pageError);
-            }
+        for (let i = 0; i < pageRows.length; i += PAGE_UPSERT_BATCH_SIZE) {
+          const batch = pageRows.slice(i, i + PAGE_UPSERT_BATCH_SIZE);
+          const { error: pageError } = await supabase
+            .from('document_pages')
+            .upsert(batch, { onConflict: 'document_id,page_number' });
+          if (pageError) {
+            console.warn('Lỗi upsert document_pages:', pageError);
+            throw new Error(pageError.message || 'Lỗi lưu nội dung trang lên Cloud');
           }
         }
       }
-    } catch (err) {
-      console.warn('Lỗi upsertItems:', err);
     }
   }
 
@@ -329,44 +360,95 @@ export class StudySpaceService {
 
   static async saveStrokes(spaceId: string, strokes: DrawingStroke[], authorId?: string): Promise<void> {
     const supabase = getSupabase();
-    if (!supabase || !spaceId) return;
+    if (!supabase || !spaceId || strokes.length === 0) return;
 
-    try {
-      const rows = strokes.map(s => ({
-        id: s.id.includes('-') && s.id.length === 36 ? s.id : undefined,
-        space_id: spaceId,
-        author_id: authorId || null,
-        color: s.color,
-        width: s.width,
-        is_highlighter: s.isHighlighter ?? false,
-        points: s.points as unknown as Json,
-        attached_to_item_id: s.attachedToItemId || null,
-      }));
-      await supabase.from('desk_drawings').upsert(rows);
-    } catch (err) {
-      console.warn('Lỗi saveStrokes:', err);
+    const rows = strokes.map(s => strokeToRow(s, spaceId, authorId));
+    const { error } = await supabase.from('desk_drawings').upsert(rows);
+    if (error) {
+      console.warn('Lỗi saveStrokes:', error);
+      throw new Error(error.message || 'Lỗi lưu nét vẽ lên Cloud');
     }
   }
 
   static async saveThreads(spaceId: string, threads: IntelineThread[]): Promise<void> {
     const supabase = getSupabase();
-    if (!supabase || !spaceId) return;
+    if (!supabase || !spaceId || threads.length === 0) return;
 
-    try {
-      const rows = threads.map(t => ({
-        id: t.id.includes('-') && t.id.length === 36 ? t.id : undefined,
-        space_id: spaceId,
-        source_item_id: t.sourceItemId,
-        source_page_number: t.sourcePageNumber,
-        selected_text: t.selectedText,
-        source_offset: (t.sourceOffset as unknown as Json) || null,
-        target_sticky_id: t.targetStickyId,
-        question: t.question,
-        answer: t.answer,
-      }));
-      await supabase.from('inteline_threads').upsert(rows);
-    } catch (err) {
-      console.warn('Lỗi saveThreads:', err);
+    const rows = threads.map(t => threadToRow(t, spaceId));
+    const { error } = await supabase.from('inteline_threads').upsert(rows);
+    if (error) {
+      console.warn('Lỗi saveThreads:', error);
+      throw new Error(error.message || 'Lỗi lưu liên kết Inteline lên Cloud');
+    }
+  }
+
+  /** Đưa trạng thái bàn học hiện tại vào OfflineQueue khi mất mạng hoặc Cloud lỗi */
+  static async enqueueOfflineSync(
+    space: StudySpace,
+    changedItems: DeskItem[],
+    skipPagesForItemIds: Set<string>,
+    strokes: DrawingStroke[],
+    userId: string
+  ): Promise<void> {
+    if (!space?.id || !userId) return;
+
+    await OfflineQueue.enqueue({
+      table: 'study_spaces',
+      action: 'upsert',
+      spaceId: space.id,
+      dedupeKey: `study_spaces:${space.id}`,
+      payload: {
+        id: space.id,
+        owner_id: userId,
+        name: space.name,
+        subject: space.subject,
+        updated_at: new Date().toISOString(),
+      },
+    });
+
+    for (const item of changedItems) {
+      await OfflineQueue.enqueue({
+        table: 'desk_documents',
+        action: 'upsert',
+        spaceId: space.id,
+        dedupeKey: `desk_documents:${item.id}`,
+        payload: deskItemToRow(item, space.id),
+      });
+
+      if (!skipPagesForItemIds.has(item.id) && item.pages && item.pages.length > 0) {
+        const pageRows = item.pages.map(p => pageToRow(p, item.id));
+        for (let i = 0; i < pageRows.length; i += PAGE_UPSERT_BATCH_SIZE) {
+          const batchIdx = Math.floor(i / PAGE_UPSERT_BATCH_SIZE);
+          await OfflineQueue.enqueue({
+            table: 'document_pages',
+            action: 'upsert',
+            spaceId: space.id,
+            onConflict: 'document_id,page_number',
+            dedupeKey: `document_pages:${item.id}:${batchIdx}`,
+            payload: pageRows.slice(i, i + PAGE_UPSERT_BATCH_SIZE),
+          });
+        }
+      }
+    }
+
+    if (space.threads && space.threads.length > 0) {
+      await OfflineQueue.enqueue({
+        table: 'inteline_threads',
+        action: 'upsert',
+        spaceId: space.id,
+        dedupeKey: `inteline_threads:${space.id}`,
+        payload: space.threads.map(t => threadToRow(t, space.id)),
+      });
+    }
+
+    if (strokes.length > 0) {
+      await OfflineQueue.enqueue({
+        table: 'desk_drawings',
+        action: 'upsert',
+        spaceId: space.id,
+        dedupeKey: `desk_drawings:${space.id}`,
+        payload: strokes.map(s => strokeToRow(s, space.id, userId)),
+      });
     }
   }
 

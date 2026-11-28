@@ -23,10 +23,108 @@ import {
   Share2,
   Info,
   Mic,
-  Pencil
+  Pencil,
+  Cloud,
+  CloudUpload,
+  CloudCheck,
+  CloudAlert
 } from 'lucide-react';
 import { getAssetPath } from '@/lib/assets';
 import { PomodoroChip } from './PomodoroChip';
+
+interface CloudSyncIndicatorProps {
+  isAuthenticated: boolean;
+  saveStatus?: 'idle' | 'saving' | 'saved' | 'error';
+  onRetrySync: () => void;
+}
+
+function CloudSyncIndicator({ isAuthenticated, saveStatus, onRetrySync }: CloudSyncIndicatorProps) {
+  if (!isAuthenticated) {
+    return (
+      <button
+        type="button"
+        data-testid="cloud-sync-indicator"
+        onClick={onRetrySync}
+        title={
+          saveStatus === 'saving'
+            ? 'Đang lưu trên thiết bị...'
+            : 'Đã tự lưu trên trình duyệt (Đăng nhập để đồng bộ Cloud)'
+        }
+        aria-label="Trạng thái lưu cục bộ"
+        className="p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-md transition-colors cursor-pointer flex items-center shrink-0"
+      >
+        <Cloud className={`w-3.5 h-3.5 stroke-[2.2] ${saveStatus === 'saving' ? 'animate-pulse text-slate-600' : ''}`} />
+      </button>
+    );
+  }
+
+  if (saveStatus === 'error') {
+    return (
+      <button
+        type="button"
+        data-testid="cloud-sync-indicator"
+        onClick={onRetrySync}
+        title="Lỗi đồng bộ Cloud — Bấm thử lại"
+        aria-label="Lỗi đồng bộ Cloud — Bấm thử lại"
+        className="px-1.5 py-0.5 text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 rounded-md transition-colors cursor-pointer flex items-center gap-1 shrink-0"
+      >
+        <CloudAlert className="w-3.5 h-3.5 stroke-[2.2]" />
+        <span className="hidden sm:inline text-[11px] font-bold leading-none">
+          Lỗi — Bấm thử lại
+        </span>
+      </button>
+    );
+  }
+
+  if (saveStatus === 'saving') {
+    return (
+      <button
+        type="button"
+        data-testid="cloud-sync-indicator"
+        disabled
+        title="Đang đồng bộ..."
+        aria-label="Đang đồng bộ..."
+        className="px-1.5 py-0.5 text-[#16A34A] bg-green-50 rounded-md transition-colors flex items-center gap-1 shrink-0"
+      >
+        <CloudUpload className="w-3.5 h-3.5 stroke-[2.2] animate-pulse" />
+        <span className="hidden lg:inline text-[11px] font-semibold leading-none">
+          Đang đồng bộ...
+        </span>
+      </button>
+    );
+  }
+
+  if (saveStatus === 'saved') {
+    return (
+      <button
+        type="button"
+        data-testid="cloud-sync-indicator"
+        onClick={onRetrySync}
+        title="Đã lưu Cloud"
+        aria-label="Đã lưu Cloud"
+        className="px-1.5 py-0.5 text-[#16A34A] bg-green-50 hover:bg-green-100 rounded-md transition-colors cursor-pointer flex items-center gap-1 shrink-0"
+      >
+        <CloudCheck className="w-3.5 h-3.5 stroke-[2.2]" />
+        <span className="hidden lg:inline text-[11px] font-semibold leading-none">
+          Đã lưu Cloud
+        </span>
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      data-testid="cloud-sync-indicator"
+      onClick={onRetrySync}
+      title="Đã lưu Cloud (Bấm để đồng bộ ngay)"
+      aria-label="Đã lưu Cloud"
+      className="p-1 text-slate-400 hover:text-[#16A34A] hover:bg-green-50 rounded-md transition-colors cursor-pointer flex items-center shrink-0"
+    >
+      <CloudCheck className="w-3.5 h-3.5 stroke-[2.2]" />
+    </button>
+  );
+}
 
 export function TopLeftNav() {
   const { 
@@ -44,7 +142,9 @@ export function TopLeftNav() {
     setTransform,
     isMultiplayerConnected,
     startHostingRoom,
-    multiplayerPermission
+    multiplayerPermission,
+    saveStatus,
+    saveCurrentSpaceImmediately
   } = useStudySpace();
 
   const { user, profile } = useAuth();
@@ -157,6 +257,7 @@ export function TopLeftNav() {
           <Link
             href="/?view=home"
             onClick={() => {
+              void saveCurrentSpaceImmediately();
               if (typeof window !== 'undefined') {
                 try { localStorage.setItem('greenlearn_current_view', 'home'); } catch (e) {}
               }
@@ -204,6 +305,12 @@ export function TopLeftNav() {
           >
             <Pencil className="w-3 h-3 stroke-[2.2]" />
           </button>
+
+          <CloudSyncIndicator
+            isAuthenticated={Boolean(user)}
+            saveStatus={saveStatus}
+            onRetrySync={() => { void saveCurrentSpaceImmediately(); }}
+          />
 
           {/* Spaces Menu */}
           {isSpaceMenuOpen && (

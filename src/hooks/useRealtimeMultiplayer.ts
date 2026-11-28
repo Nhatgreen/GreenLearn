@@ -37,6 +37,8 @@ export type DeskAction =
   | { type: 'REQUEST_SPACE_STATE'; payload: { requesterId: string; requestId?: string } }
   | { type: 'SYNC_SPACE_ITEMS'; payload: { targetId?: string; spaceId?: string; spaceName?: string; items: DeskItem[] } }
   | { type: 'SYNC_ITEM_PAGES'; payload: { targetId?: string; itemId: string; pages: import('@/types/studyspace').PageContent[]; isFirstChunk?: boolean } }
+  | { type: 'REQUEST_PAGE'; payload: { requesterId: string; itemId: string; pageNumbers: number[] } }
+  | { type: 'PAGE_URLS'; payload: { targetId?: string; itemId: string; urls: Record<number, string> } }
   | { type: 'SYNC_SPACE_STROKES'; payload: { targetId?: string; strokes: DrawingStroke[]; isChunk?: boolean; isFirstChunk?: boolean; chunkIndex?: number; totalChunks?: number } }
   | { type: 'SYNC_SPACE_STATE'; payload: { targetId?: string; spaceId?: string; spaceName?: string; items: DeskItem[]; strokes: DrawingStroke[] } };
 
@@ -88,6 +90,7 @@ export function shouldGuestRequestSyncOnPresenceJoin(
 const SYNC_AUTHORITATIVE_ACTION_TYPES = new Set([
   'SYNC_SPACE_ITEMS',
   'SYNC_ITEM_PAGES',
+  'PAGE_URLS',
   'SYNC_SPACE_STROKES',
   'SYNC_SPACE_STATE',
 ]);

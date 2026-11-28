@@ -244,3 +244,11 @@
 * **Lý do:** Triệt tiêu hoàn toàn lỗi 404 "There isn't a GitHub Pages site here" do điều hướng tương đối hoặc lấy `window.location.origin` làm rớt tiền tố repository `/GreenLearn`.
 * **Giải pháp thay thế bị bác bỏ:** Cấu hình CNAME tên miền riêng ngay lập tức. Bị bác bỏ vì repository cần chạy ổn định trên GitHub Pages mặc định `https://[username].github.io/GreenLearn` trước.
 
+---
+
+### ADR-024 — Chỉ Báo Đồng Bộ Đám Mây Gọn Nhẹ Thay Nút Lưu Thủ Công & Vá Auto-Save Bền Vững
+* **Ngày quyết định:** `2026-11-29`
+* **Quyết định:** Không thêm nút "Lưu" thủ công bắt buộc bấm trên thanh công cụ bàn học; thay vào đó hiển thị `CloudSyncIndicator` gọn nhẹ trên `TopLeftNav` (`Đang đồng bộ...` / `Đã lưu Cloud` / `Lỗi — Bấm thử lại`), buộc `StudySpaceService` ném lỗi thật khi Supabase trả `{ error }`, bổ sung flush khi đóng tab/ẩn trang/chuyển bàn (`beforeunload`, `pagehide`, `visibilitychange`, `switchSpace`), và nối `OfflineQueue` chống trùng lặp theo `dedupeKey`.
+* **Lý do:** Giữ trải nghiệm auto-save liền mạch chuẩn Notion/Miro, tránh làm chật `TopLeftNav` trên màn hình nhỏ, đồng thời loại bỏ rủi ro mất dữ liệu trong cửa sổ debounce `600ms` hoặc báo `'saved'` giả khi rớt mạng/lỗi Cloud.
+* **Giải pháp thay thế bị bác bỏ:** (1) Giữ auto-save ngầm không có chỉ báo UI (người dùng không biết lỗi mạng trước khi đổi máy); (2) Thêm nút `Lưu` thủ công kiểu truyền thống (dư thừa thao tác và tốn diện tích HUD).
+
