@@ -1,8 +1,8 @@
 # 00_INDEX.md — Chỉ Mục & Giao Thức Bộ Nhớ Dự Án ViTudy
 
 > **Commit Hash:** `Current Working Tree`  
-> **Cập nhật lần cuối:** `2026-11-28`  
-> **Trạng thái Codebase:** Hoàn thiện Giai đoạn 2 MCP GreenLearn + tối ưu lưu `document_pages` theo batch 25 trang & skip khi chỉ lật trang/di chuyển; 40/40 test suites pass (194/194 tests), `tsc` pass, `docs:check` pass.
+> **Cập nhật lần cuối:** `2026-11-29`  
+> **Trạng thái Codebase:** Hoàn thiện Giai đoạn 2 MCP GreenLearn + tối ưu lưu `document_pages` theo batch 25 trang + sửa đồng bộ sách nhiều trang trong phòng học nhóm (`SYNC_ITEM_PAGES`); 40/40 test suites pass (194/194 tests), `tsc` pass, `docs:check` pass.
 
 ---
 

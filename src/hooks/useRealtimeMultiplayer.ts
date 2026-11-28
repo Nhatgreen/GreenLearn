@@ -36,8 +36,40 @@ export type DeskAction =
   | { type: 'REMOVE_STROKE'; payload: { id: string } }
   | { type: 'REQUEST_SPACE_STATE'; payload: { requesterId: string } }
   | { type: 'SYNC_SPACE_ITEMS'; payload: { targetId?: string; spaceId?: string; spaceName?: string; items: DeskItem[] } }
+  | { type: 'SYNC_ITEM_PAGES'; payload: { targetId?: string; itemId: string; pages: import('@/types/studyspace').PageContent[]; isFirstChunk?: boolean } }
   | { type: 'SYNC_SPACE_STROKES'; payload: { targetId?: string; strokes: DrawingStroke[]; isChunk?: boolean; isFirstChunk?: boolean; chunkIndex?: number; totalChunks?: number } }
   | { type: 'SYNC_SPACE_STATE'; payload: { targetId?: string; spaceId?: string; spaceName?: string; items: DeskItem[]; strokes: DrawingStroke[] } };
+
+export function stripItemForRealtimeBroadcast(item: DeskItem): DeskItem {
+  const safeItem: DeskItem = {
+    ...item,
+    pages: [],
+  };
+  if (item.voiceNoteData?.audioBlob && item.voiceNoteData.audioBlob.length > 50_000) {
+    safeItem.voiceNoteData = {
+      ...item.voiceNoteData,
+      audioBlob: undefined,
+    };
+  }
+  return safeItem;
+}
+
+export function sanitizePagesForRealtimeChunks(
+  pages: import('@/types/studyspace').PageContent[],
+  chunkSize = 20
+): import('@/types/studyspace').PageContent[][] {
+  if (!pages || pages.length === 0) return [];
+  const lightweight = pages.map((p) => ({
+    ...p,
+    image: p.image && !p.image.startsWith('data:') ? p.image : undefined,
+    text: typeof p.text === 'string' && p.text.length > 4000 ? p.text.slice(0, 4000) : (p.text || ''),
+  }));
+  const chunks: import('@/types/studyspace').PageContent[][] = [];
+  for (let i = 0; i < lightweight.length; i += chunkSize) {
+    chunks.push(lightweight.slice(i, i + chunkSize));
+  }
+  return chunks;
+}
 
 const DEFAULT_MOCK_PEERS: PeerUser[] = [
   { id: 'mock-1', name: 'Lê Hoàng (Khoa CNTT)', avatarColor: '#334155', status: 'Đang thuyết trình', role: 'editor', isPresenter: true },

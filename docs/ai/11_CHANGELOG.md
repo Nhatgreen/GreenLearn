@@ -4,6 +4,13 @@
 
 ---
 
+## 2026-11-29 00:12 — uncommitted (Khắc Phục Mất Sách Khi Mời Bạn Học Nhóm Qua Realtime Broadcast)
+- **Task:** Sửa lỗi bạn học vào phòng nhóm không thấy sách/tài liệu nhiều trang do gói `SYNC_SPACE_ITEMS` / `SYNC_SPACE_STATE` / `ADD_ITEM` chứa ảnh base64 133 trang (~20MB) vượt quá giới hạn 256KB của Supabase Realtime Broadcast.
+- **Changed:**
+  - `src/hooks/useRealtimeMultiplayer.ts`: Thêm `SYNC_ITEM_PAGES`, `stripItemForRealtimeBroadcast` (tách `pages` & ảnh base64 nặng khỏi gói khởi tạo), và `sanitizePagesForRealtimeChunks` (chia nhỏ text trang 20 trang/gói).
+  - `src/context/StudySpaceContext.tsx`: Dùng `stripItemForRealtimeBroadcast` khi gửi `SYNC_SPACE_ITEMS`, `SYNC_SPACE_STATE`, `ADD_ITEM`, đồng thời gửi tiếp `SYNC_ITEM_PAGES` theo từng chunk và gộp lại ở client nhận.
+- **Verified by:** `npx tsc --noEmit` (pass), `pnpm test` (40/40 files, 194/194 tests pass), `pnpm run docs:index` (325 symbols), `pnpm run docs:check` (pass).
+
 ## 2026-11-28 23:53 — uncommitted (Tối Ưu Lưu `document_pages` Theo Batch 25 Trang & Chống Gửi Lại Khi Lật Trang)
 - **Task:** Khắc phục lỗi sách PDF nhiều trang không lưu được `document_pages` lên Supabase, đồng thời tránh nặng khi chỉ kéo sách hoặc lật trang.
 - **Changed:**

@@ -8,7 +8,14 @@ import { useAuth } from '@/hooks/useAuth';
 import { StudySpaceService } from '@/services/StudySpaceService';
 import { OfflineQueue } from '@/services/OfflineQueue';
 import { activeStrokeStore } from '@/lib/activeStrokeStore';
-import { useRealtimeMultiplayer, PeerUser, DeskAction, VoiceSignal } from '@/hooks/useRealtimeMultiplayer';
+import {
+  useRealtimeMultiplayer,
+  PeerUser,
+  DeskAction,
+  VoiceSignal,
+  stripItemForRealtimeBroadcast,
+  sanitizePagesForRealtimeChunks,
+} from '@/hooks/useRealtimeMultiplayer';
 import { useWebRtcVoiceChat } from '@/hooks/useWebRtcVoiceChat';
 import {
   useDeskRealtimeSync,
@@ -470,6 +477,38 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           }
           break;
         }
+        case 'SYNC_ITEM_PAGES': {
+          const { itemId, pages: chunkPages, isFirstChunk } = action.payload as any;
+          const targetId = activeSpaceIdRef.current;
+          if (!itemId || !Array.isArray(chunkPages)) break;
+
+          const mergePages = (existingPages: PageContent[] = []) => {
+            if (isFirstChunk) return [...chunkPages];
+            const byPageNum = new Map<number, PageContent>();
+            for (const p of existingPages) byPageNum.set(p.pageNumber, p);
+            for (const p of chunkPages) byPageNum.set(p.pageNumber, p);
+            return Array.from(byPageNum.values()).sort((a, b) => a.pageNumber - b.pageNumber);
+          };
+
+          if (syncedRemoteSpaceRef.current) {
+            syncedRemoteSpaceRef.current.items = syncedRemoteSpaceRef.current.items.map((it) =>
+              it.id === itemId ? { ...it, pages: mergePages(it.pages) } : it
+            );
+          }
+          setSpaces((prev) =>
+            prev.map((s) =>
+              s.id !== targetId
+                ? s
+                : {
+                    ...s,
+                    items: s.items.map((it) =>
+                      it.id === itemId ? { ...it, pages: mergePages(it.pages) } : it
+                    ),
+                  }
+            )
+          );
+          break;
+        }
         case 'SYNC_SPACE_STROKES': {
           const { strokes: chunkStrokes, isChunk, isFirstChunk } = action.payload as any;
           if (Array.isArray(chunkStrokes)) {
@@ -548,16 +587,35 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     const spaceName = curSpace?.name || 'Bàn học';
     const spaceId = activeSpaceIdRef.current;
 
-    // 1. Gửi vật thể mặt bàn (luôn nhỏ < 10KB, 100% đến đích ngay lập tức)
+    // 1. Gửi vật thể mặt bàn (strip pages/base64 để luôn nhỏ < 20KB, 100% đến đích ngay lập tức)
+    const lightweightItems = items.map(stripItemForRealtimeBroadcast);
     broadcastDeskActionRef.current({
       type: 'SYNC_SPACE_ITEMS',
       payload: {
         targetId: requesterId || 'all',
         spaceId,
         spaceName,
-        items
+        items: lightweightItems
       }
     });
+
+    // 1b. Gửi các trang nội dung (text) theo từng chunk 20 trang để không vượt giới hạn 256KB
+    for (const item of items) {
+      if (item.pages && item.pages.length > 0) {
+        const pageChunks = sanitizePagesForRealtimeChunks(item.pages, 20);
+        pageChunks.forEach((chunk, idx) => {
+          broadcastDeskActionRef.current({
+            type: 'SYNC_ITEM_PAGES',
+            payload: {
+              targetId: requesterId || 'all',
+              itemId: item.id,
+              pages: chunk,
+              isFirstChunk: idx === 0
+            }
+          });
+        });
+      }
+    }
 
     // 2. Gửi các nét vẽ chia nhỏ (chunked) để không vượt giới hạn 256KB của Supabase Realtime
     if (strokes.length === 0) {
@@ -588,14 +646,14 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
       }
     }
 
-    // 3. Gửi SYNC_SPACE_STATE dự phòng cho các client cũ
+    // 3. Gửi SYNC_SPACE_STATE dự phòng cho các client cũ (dùng lightweightItems để không bị rớt gói)
     broadcastDeskActionRef.current({
       type: 'SYNC_SPACE_STATE',
       payload: {
         targetId: requesterId || 'all',
         spaceId,
         spaceName,
-        items,
+        items: lightweightItems,
         strokes: strokes.slice(0, 30)
       }
     });
@@ -2686,7 +2744,23 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     setMaxZIndex(prev => prev + 1);
     setSelectedItemId(newItem.id);
     if (!isApplyingRemoteAction.current) {
-      broadcastDeskActionRef.current({ type: 'ADD_ITEM', payload: { item: newItem } });
+      broadcastDeskActionRef.current({
+        type: 'ADD_ITEM',
+        payload: { item: stripItemForRealtimeBroadcast(newItem) }
+      });
+      if (newItem.pages && newItem.pages.length > 0) {
+        const pageChunks = sanitizePagesForRealtimeChunks(newItem.pages, 20);
+        pageChunks.forEach((chunk, idx) => {
+          broadcastDeskActionRef.current({
+            type: 'SYNC_ITEM_PAGES',
+            payload: {
+              itemId: newItem.id,
+              pages: chunk,
+              isFirstChunk: idx === 0
+            }
+          });
+        });
+      }
     }
   };
 
@@ -2743,7 +2817,23 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     setMaxZIndex(prev => prev + 1);
     setSelectedItemId(itemId);
     if (!isApplyingRemoteAction.current) {
-      broadcastDeskActionRef.current({ type: 'ADD_ITEM', payload: { item: newItem } });
+      broadcastDeskActionRef.current({
+        type: 'ADD_ITEM',
+        payload: { item: stripItemForRealtimeBroadcast(newItem) }
+      });
+      if (newItem.pages && newItem.pages.length > 0) {
+        const pageChunks = sanitizePagesForRealtimeChunks(newItem.pages, 20);
+        pageChunks.forEach((chunk, idx) => {
+          broadcastDeskActionRef.current({
+            type: 'SYNC_ITEM_PAGES',
+            payload: {
+              itemId: newItem.id,
+              pages: chunk,
+              isFirstChunk: idx === 0
+            }
+          });
+        });
+      }
     }
     return itemId;
   };
@@ -2807,7 +2897,23 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     setMaxZIndex(prev => prev + 1);
     setSelectedItemId(itemId);
     if (!isApplyingRemoteAction.current) {
-      broadcastDeskActionRef.current({ type: 'ADD_ITEM', payload: { item: newItem } });
+      broadcastDeskActionRef.current({
+        type: 'ADD_ITEM',
+        payload: { item: stripItemForRealtimeBroadcast(newItem) }
+      });
+      if (newItem.pages && newItem.pages.length > 0) {
+        const pageChunks = sanitizePagesForRealtimeChunks(newItem.pages, 20);
+        pageChunks.forEach((chunk, idx) => {
+          broadcastDeskActionRef.current({
+            type: 'SYNC_ITEM_PAGES',
+            payload: {
+              itemId: newItem.id,
+              pages: chunk,
+              isFirstChunk: idx === 0
+            }
+          });
+        });
+      }
     }
     return itemId;
   };
