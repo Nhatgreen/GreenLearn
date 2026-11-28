@@ -271,11 +271,14 @@ describe('useRealtimeMultiplayer', () => {
 
   it('authorizes SYNC_* and PAGE_URLS actions only from verified host peer on guest', () => {
     const hostSet = new Set(['host-user-1']);
+    const editorSet = new Set(['editor-user-1']);
     expect(isAuthorizedSyncActionSender('SYNC_SPACE_STATE', 'host-user-1', false, hostSet)).toBe(true);
     expect(isAuthorizedSyncActionSender('PAGE_URLS', 'host-user-1', false, hostSet)).toBe(true);
     expect(isAuthorizedSyncActionSender('PAGE_URLS', 'spoof-peer', false, hostSet)).toBe(false);
     expect(isAuthorizedSyncActionSender('SYNC_SPACE_ITEMS', 'spoof-peer', false, hostSet)).toBe(false);
     expect(isAuthorizedSyncActionSender('SYNC_ITEM_PAGES', undefined, false, hostSet)).toBe(false);
+    expect(isAuthorizedSyncActionSender('SYNC_ITEM_PAGES', 'editor-user-1', true, hostSet, editorSet)).toBe(true);
+    expect(isAuthorizedSyncActionSender('SYNC_SPACE_STATE', 'editor-user-1', true, hostSet, editorSet)).toBe(false);
     expect(isAuthorizedSyncActionSender('SYNC_SPACE_STATE', 'host-user-1', true, hostSet)).toBe(false);
     expect(isAuthorizedSyncActionSender('REQUEST_PAGE', undefined, true, hostSet)).toBe(true);
     expect(isAuthorizedSyncActionSender('ITEM_MOVE', undefined, false, hostSet)).toBe(true);

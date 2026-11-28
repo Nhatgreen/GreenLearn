@@ -2,7 +2,7 @@
 
 > **Commit Hash:** `Current Working Tree`  
 > **Cập nhật lần cuối:** `2026-11-29`  
-> **Trạng thái Codebase:** Hoàn thiện Thiết kế C (đồng bộ ảnh trang sách PDF trong phòng học nhóm qua Supabase Storage + Signed URL + tải lười N, N+1, nén WebP/JPEG, tự dọn file khi đóng phòng) cùng Chỉ báo đồng bộ Cloud & OfflineQueue; `tsc` pass, `vitest` pass, `docs:check` pass.
+> **Trạng thái Codebase:** Đã khắc phục triệt để lỗi đồng bộ Cloud & phòng nhóm khi thêm sách PDF (`ISSUE-020`: chuẩn hóa & migration UUID toàn diện, ghi Cloud tuần tự theo FK, lưu ảnh trang PDF qua IndexedDB `page_images`, sắp xếp thứ tự `OfflineQueue`, giãn nhịp `SYNC_ITEM_PAGES`); `tsc` pass, `vitest` (44/44 files, 215/215 tests) pass, `next build` pass, `docs:check` pass.
 
 ---
 

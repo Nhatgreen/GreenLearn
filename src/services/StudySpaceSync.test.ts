@@ -169,4 +169,107 @@ describe('StudySpaceService Cloud Error Reporting & OfflineQueue Sync', () => {
     await OfflineQueue.clearForSpace(sampleSpace.id);
     expect(mem.rows).toHaveLength(0);
   });
+
+  it('normalizes legacy non-UUID IDs, strips null bytes, omits page id, and flushes OfflineQueue in FK order', async () => {
+    const legacySpace: StudySpace = {
+      ...sampleSpace,
+      id: 'space-ai-math',
+      name: 'Môn\u0000 toán',
+      items: [
+        {
+          id: 'sticky-1700000001',
+          type: 'sticky_note',
+          title: 'Ghi\u0000 chú',
+          x: 10.6,
+          y: 20.4,
+          rotation: 0,
+          scale: 1,
+          zIndex: 15.7 as any,
+          pageCount: 1,
+          currentPageIndex: 0,
+          stickyText: 'BÀI 14\u0000: PHÉP CHIẾU',
+          pages: [],
+        },
+        {
+          ...sampleItem,
+          id: 'doc-book-1700000002',
+          title: 'SGK\u0000 Toán 11',
+          pages: [
+            { id: '00000000-0000-4000-8000-000000000901', pageNumber: 1, title: 'T1', text: 'Nội dung 1' },
+            { id: 'p-1700000002-1', pageNumber: 2, title: 'T2\u0000', text: 'Nội\u0000 dung 2' },
+          ],
+        },
+      ],
+    };
+
+    const capturedPayloads: Array<{ table: string; payload: any }> = [];
+    vi.spyOn(supabaseLib, 'getSupabase').mockReturnValue({
+      from: (table: string) => ({
+        upsert: vi.fn(async (payload: any) => {
+          capturedPayloads.push({ table, payload });
+          return { error: null };
+        }),
+      }),
+    } as any);
+
+    await StudySpaceService.saveSpace(legacySpace, '00000000-0000-4000-8000-000000000010');
+    await StudySpaceService.upsertItems(legacySpace.id, legacySpace.items);
+
+    const spaceCall = capturedPayloads.find((c) => c.table === 'study_spaces');
+    const docCall = capturedPayloads.find((c) => c.table === 'desk_documents');
+    const pageCall = capturedPayloads.find((c) => c.table === 'document_pages');
+
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    expect(spaceCall?.payload.id).toMatch(uuidRegex);
+    expect(spaceCall?.payload.name).toBe('Môn toán');
+    expect(docCall?.payload).toHaveLength(2);
+    expect(docCall?.payload[0].id).toMatch(uuidRegex);
+    expect(docCall?.payload[0].space_id).toBe(spaceCall?.payload.id);
+    expect(docCall?.payload[0].z_index).toBe(16);
+    expect(docCall?.payload[0].sticky_text).toBe('BÀI 14: PHÉP CHIẾU');
+    expect(docCall?.payload[1].title).toBe('SGK Toán 11');
+
+    // Tất cả batch document_pages phải có cùng tập key (không lẫn `id` gây lỗi PGRST102)
+    expect(pageCall?.payload).toHaveLength(2);
+    expect(Object.keys(pageCall?.payload[0]).sort()).toEqual(Object.keys(pageCall?.payload[1]).sort());
+    expect(pageCall?.payload[0].id).toBeUndefined();
+    expect(pageCall?.payload[1].content).toBe('Nội dung 2');
+
+    // Kiểm tra OfflineQueue.flush sắp xếp thứ tự FK bất chấp thứ tự enqueue
+    const mem = createMemoryIdb();
+    vi.spyOn(indexedDbLib, 'getIDB').mockResolvedValue(mem.db as any);
+    await OfflineQueue.enqueue({
+      table: 'document_pages',
+      action: 'upsert',
+      spaceId: sampleSpace.id,
+      onConflict: 'document_id,page_number',
+      payload: [{ document_id: sampleItem.id, page_number: 1, title: 'T1', content: 'A' }],
+    });
+    await OfflineQueue.enqueue({
+      table: 'desk_documents',
+      action: 'upsert',
+      spaceId: sampleSpace.id,
+      payload: { id: sampleItem.id, space_id: sampleSpace.id, title: 'Book' },
+    });
+    await OfflineQueue.enqueue({
+      table: 'study_spaces',
+      action: 'upsert',
+      spaceId: sampleSpace.id,
+      payload: { id: sampleSpace.id, owner_id: 'u1', name: 'Test', subject: 'Toán' },
+    });
+
+    const flushOrder: string[] = [];
+    vi.spyOn(supabaseLib, 'getSupabase').mockReturnValue({
+      from: (table: string) => ({
+        upsert: vi.fn(async () => {
+          flushOrder.push(table);
+          return { error: null };
+        }),
+      }),
+    } as any);
+
+    const res = await OfflineQueue.flush();
+    expect(res).toEqual({ done: 3, failed: 0 });
+    expect(flushOrder).toEqual(['study_spaces', 'desk_documents', 'document_pages']);
+  });
 });

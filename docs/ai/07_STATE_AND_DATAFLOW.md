@@ -20,8 +20,8 @@
   * `activeTool: 'cursor' | 'pen' | 'highlighter' | 'eraser'`: Công cụ tương tác bàn học.
   * `strokes: DrawingStroke[]`: Danh sách nét vẽ tay và dạ quang trên mặt bàn.
   * `threads: IntelineThread[]`: Danh sách dây nối trực quan từ sách sang ghi chú.
-  * `saveStatus: 'idle' | 'saving' | 'saved' | 'error'` & `saveCurrentSpaceImmediately(options?)`: Trạng thái đồng bộ Cloud trung thực (không nuốt lỗi từ `StudySpaceService`), auto-save debounce `600ms`, flush đồng bộ khi `beforeunload`/`pagehide`/`visibilitychange` (`hidden`) hoặc trước `switchSpace`, kết hợp `OfflineQueue` chống trùng lặp theo `dedupeKey` và tự động phục hồi khi có mạng (`online`).
-* **Cơ chế lưu trữ:** Tự động đồng bộ vào `localStorage['greenlearn_spaces']`, `localStorage['greenlearn_active_space_id']`, `localStorage['greenlearn_strokes_<id>']` và Supabase Cloud khi đã đăng nhập.
+  * `saveStatus: 'idle' | 'saving' | 'saved' | 'error'`, `saveErrorMessage?: string | null` & `saveCurrentSpaceImmediately(options?)`: Trạng thái đồng bộ Cloud trung thực (không nuốt lỗi từ `StudySpaceService`), auto-save debounce `600ms`, ghi tuần tự theo thứ tự khóa ngoại (`study_spaces` $\rightarrow$ `desk_documents` + `document_pages` $\rightarrow$ `inteline_threads` / `desk_drawings`), tự động chuẩn hóa UUID cho dữ liệu cũ (`src/lib/uuid.ts`), tách ảnh `data:image/` sang IndexedDB `page_images` tránh tràn `localStorage`, flush đồng bộ khi `beforeunload`/`pagehide`/`visibilitychange` (`hidden`) hoặc trước `switchSpace`, kết hợp `OfflineQueue` sắp xếp thứ tự phụ thuộc bảng và chống trùng lặp theo `dedupeKey`.
+* **Cơ chế lưu trữ:** Tự động đồng bộ vào `localStorage['greenlearn_spaces']`, `localStorage['greenlearn_active_space_id']`, `localStorage['greenlearn_strokes_<id>']`, IndexedDB (`page_images`, `offline_ops`) và Supabase Cloud khi đã đăng nhập.
 
 ### 2. `ViTokenContext`
 * **Vị trí file:** [`src/context/ViTokenContext.tsx:L1-L177`](file:///F:/AppMaking/ViTudy/src/context/ViTokenContext.tsx#L1-L177)

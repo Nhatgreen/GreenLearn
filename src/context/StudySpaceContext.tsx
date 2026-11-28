@@ -9,6 +9,17 @@ import { StudySpaceService } from '@/services/StudySpaceService';
 import { OfflineQueue } from '@/services/OfflineQueue';
 import { activeStrokeStore } from '@/lib/activeStrokeStore';
 import {
+  createUuid,
+  isValidUuid,
+  migrateLegacySpacesToUuid,
+  migrateLegacyStrokesToUuid,
+} from '@/lib/uuid';
+import {
+  saveItemPageImagesToIDB,
+  loadItemPageImagesFromIDB,
+  deleteItemPageImagesFromIDB,
+} from '@/lib/indexeddb';
+import {
   useRealtimeMultiplayer,
   PeerUser,
   DeskAction,
@@ -179,6 +190,7 @@ interface StudySpaceContextType {
   gradeExam: (itemId: string) => void;
   resetExam: (itemId: string) => void;
   saveStatus?: 'idle' | 'saving' | 'saved' | 'error';
+  saveErrorMessage?: string | null;
   saveCurrentSpaceImmediately: (options?: { spaceId?: string }) => Promise<boolean>;
   externalHighlightIds: string[];
   // Multiplayer Realtime Synchronized State
@@ -220,6 +232,104 @@ const DEFAULT_TRANSFORM: CanvasTransform = {
   scale: 1,
   rotation: 0
 };
+
+function offloadAndStripDataImages(spacesList: StudySpace[]): {
+  lightweight: StudySpace[];
+  imageBatches: Array<{ itemId: string; images: Record<number, string> }>;
+} {
+  const imageBatches: Array<{ itemId: string; images: Record<number, string> }> = [];
+  const lightweight = spacesList.map((s) => {
+    let spaceChanged = false;
+    const nextItems = (s.items || []).map((item) => {
+      if (!item.pages || item.pages.length === 0) return item;
+      const images: Record<number, string> = {};
+      let hasDataImage = false;
+      const nextPages = item.pages.map((p) => {
+        if (p.image && p.image.startsWith('data:')) {
+          images[p.pageNumber] = p.image;
+          hasDataImage = true;
+          return { ...p, image: undefined };
+        }
+        return p;
+      });
+      if (!hasDataImage) return item;
+      spaceChanged = true;
+      imageBatches.push({ itemId: item.id, images });
+      return { ...item, pages: nextPages };
+    });
+    return spaceChanged ? { ...s, items: nextItems } : s;
+  });
+  return { lightweight, imageBatches };
+}
+
+function saveSpacesToLocalStorageSafely(spacesList: StudySpace[]): void {
+  if (typeof window === 'undefined') return;
+  const { lightweight, imageBatches } = offloadAndStripDataImages(spacesList);
+  for (const batch of imageBatches) {
+    void saveItemPageImagesToIDB(batch.itemId, batch.images);
+  }
+  if (imageBatches.length > 0) {
+    // Sách PDF có ảnh base64 nặng -> lưu bản nhẹ vào localStorage để tránh QuotaExceededError (5MB), ảnh đã nằm ở IndexedDB
+    localStorage.setItem('greenlearn_spaces', JSON.stringify(lightweight));
+    return;
+  }
+  const rawJson = JSON.stringify(spacesList);
+  try {
+    localStorage.setItem('greenlearn_spaces', rawJson);
+  } catch {
+    localStorage.setItem('greenlearn_spaces', JSON.stringify(lightweight));
+  }
+}
+
+async function hydrateSpacesImagesFromIDB(
+  spacesList: StudySpace[]
+): Promise<StudySpace[] | null> {
+  const missingItems: Array<{ spaceId: string; itemId: string }> = [];
+  for (const s of spacesList) {
+    for (const item of s.items || []) {
+      if (item.pages && item.pages.some((p) => !p.image)) {
+        missingItems.push({ spaceId: s.id, itemId: item.id });
+      }
+    }
+  }
+  if (missingItems.length === 0) return null;
+
+  const resolvedImages = new Map<string, Record<number, string>>();
+  await Promise.all(
+    missingItems.map(async ({ itemId }) => {
+      if (resolvedImages.has(itemId)) return;
+      const imgs = await loadItemPageImagesFromIDB(itemId);
+      if (imgs && Object.keys(imgs).length > 0) {
+        resolvedImages.set(itemId, imgs);
+      }
+    })
+  );
+  if (resolvedImages.size === 0) return null;
+
+  let anyUpdated = false;
+  const hydrated = spacesList.map((s) => {
+    let sChanged = false;
+    const nextItems = (s.items || []).map((item) => {
+      const imgs = resolvedImages.get(item.id);
+      if (!imgs || !item.pages) return item;
+      let iChanged = false;
+      const nextPages = item.pages.map((p) => {
+        if (!p.image && imgs[p.pageNumber]) {
+          iChanged = true;
+          return { ...p, image: imgs[p.pageNumber] };
+        }
+        return p;
+      });
+      if (!iChanged) return item;
+      sChanged = true;
+      anyUpdated = true;
+      return { ...item, pages: nextPages };
+    });
+    return sChanged ? { ...s, items: nextItems } : s;
+  });
+
+  return anyUpdated ? hydrated : null;
+}
 
 const StudySpaceContext = createContext<StudySpaceContextType | null>(null);
 
@@ -343,17 +453,12 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   // Multiplayer Realtime Synchronized State & Dispatcher
   const isApplyingRemoteAction = useRef(false);
   const spacesRef = useRef(spaces);
-  useEffect(() => {
-    spacesRef.current = spaces;
-  }, [spaces]);
+  spacesRef.current = spaces;
   const strokesRef = useRef(strokes);
-  useEffect(() => {
-    strokesRef.current = strokes;
-  }, [strokes]);
+  strokesRef.current = strokes;
   const activeSpaceIdRef = useRef(activeSpaceId);
-  useEffect(() => {
-    activeSpaceIdRef.current = activeSpaceId;
-  }, [activeSpaceId]);
+  activeSpaceIdRef.current = activeSpaceId;
+  const multiplayerPeersRef = useRef<PeerUser[]>([]);
 
   const broadcastDeskActionRef = useRef<(action: DeskAction) => void>(() => {});
   const userIdRef = useRef<string | null>(null);
@@ -362,6 +467,57 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   const isMultiplayerHostRef = useRef<boolean>(false);
   const multiplayerUserIdRef = useRef<string>('');
   const requestedPageKeysRef = useRef<Map<string, number>>(new Map());
+  const pageChunkTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  const broadcastItemPagesChunks = useCallback(
+    (itemId: string, pages: PageContent[], targetId?: string) => {
+      if (!pages || pages.length === 0) return;
+      const pageChunks = sanitizePagesForRealtimeChunks(pages, 20);
+      if (pageChunks.length <= 4) {
+        pageChunks.forEach((chunk, idx) => {
+          broadcastDeskActionRef.current({
+            type: 'SYNC_ITEM_PAGES',
+            payload: {
+              ...(targetId ? { targetId } : {}),
+              itemId,
+              pages: chunk,
+              isFirstChunk: idx === 0,
+            },
+          });
+        });
+        return;
+      }
+
+      // Giãn nhịp khi sách nhiều trang (>80 trang) để không chạm giới hạn 20 events/sec của Supabase Realtime
+      pageChunks.forEach((chunk, idx) => {
+        const sendChunk = () => {
+          broadcastDeskActionRef.current({
+            type: 'SYNC_ITEM_PAGES',
+            payload: {
+              ...(targetId ? { targetId } : {}),
+              itemId,
+              pages: chunk,
+              isFirstChunk: idx === 0,
+            },
+          });
+        };
+        if (idx === 0) {
+          sendChunk();
+        } else {
+          const t = setTimeout(sendChunk, idx * 55);
+          pageChunkTimersRef.current.push(t);
+        }
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      for (const t of pageChunkTimersRef.current) clearTimeout(t);
+      pageChunkTimersRef.current = [];
+    };
+  }, []);
 
   const requestVisiblePagesForItem = useCallback((item: DeskItem) => {
     const rId = multiplayerRoomIdRef.current;
@@ -376,7 +532,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     const toFetch = needed.filter((pNum) => {
       const k = `${rId}:${item.id}:${pNum}`;
       const last = requestedPageKeysRef.current.get(k) || 0;
-      if (now - last < 10_000) return false;
+      if (now - last < 4_000) return false;
       requestedPageKeysRef.current.set(k, now);
       return true;
     });
@@ -729,18 +885,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     // 1b. Gửi các trang nội dung (text) theo từng chunk 20 trang để không vượt giới hạn 256KB
     for (const item of items) {
       if (item.pages && item.pages.length > 0) {
-        const pageChunks = sanitizePagesForRealtimeChunks(item.pages, 20);
-        pageChunks.forEach((chunk, idx) => {
-          broadcastDeskActionRef.current({
-            type: 'SYNC_ITEM_PAGES',
-            payload: {
-              targetId: requesterId || 'all',
-              itemId: item.id,
-              pages: chunk,
-              isFirstChunk: idx === 0
-            }
-          });
-        });
+        broadcastItemPagesChunks(item.id, item.pages, requesterId || 'all');
       }
     }
 
@@ -784,7 +929,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
         strokes: strokes.slice(0, 30)
       }
     });
-  }, []);
+  }, [broadcastItemPagesChunks]);
 
   // Incoming Voice WebRTC signal callback reference
   const incomingVoiceSignalHandlerRef = useRef<((senderId: string, signal: VoiceSignal) => void) | null>(null);
@@ -843,6 +988,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   multiplayerRoomIdRef.current = multiplayerRoomId;
   isMultiplayerHostRef.current = isMultiplayerHost;
   multiplayerUserIdRef.current = realtimeMultiplayer.userId;
+  multiplayerPeersRef.current = multiplayerPeers;
 
   useEffect(() => {
     if (status === 'authenticated' && user?.id) {
@@ -959,7 +1105,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   const startStroke = (point: { x: number; y: number }, color: string, width: number, isHighlighter: boolean) => {
     if (isViewerSession()) return;
     activeStrokeStore.setStroke({
-      id: `stroke-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      id: createUuid(),
       points: [point],
       color,
       width,
@@ -1137,6 +1283,8 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
 
   // Load spaces on startup from Supabase Cloud (when authenticated) or localStorage (guest)
   useEffect(() => {
+    let cancelled = false;
+
     // 1. Đọc không gian đã lưu từ localStorage trước để đảm bảo dữ liệu không bị mất khi reload
     let localSpaces: StudySpace[] | null = null;
     let localActiveId: string | null = null;
@@ -1159,7 +1307,34 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
             }
             return data;
           };
-          localSpaces = filterSpacesForPersistence(deepNormalize(parsed), null);
+          const filtered = filterSpacesForPersistence(deepNormalize(parsed) as StudySpace[], null);
+          const migrated = migrateLegacySpacesToUuid(filtered);
+          localSpaces = migrated.spaces;
+          if (localActiveId && migrated.idMap.has(localActiveId)) {
+            localActiveId = migrated.idMap.get(localActiveId)!;
+          }
+          if (migrated.changed) {
+            try {
+              saveSpacesToLocalStorageSafely(localSpaces);
+              if (localActiveId) {
+                localStorage.setItem('greenlearn_active_space_id', localActiveId);
+              }
+              for (const [oldSpaceId, newSpaceId] of migrated.idMap.entries()) {
+                if (!localSpaces.some((s) => s.id === newSpaceId)) continue;
+                const oldStrokesRaw = localStorage.getItem(`greenlearn_strokes_${oldSpaceId}`);
+                if (oldStrokesRaw) {
+                  const parsedStrokes = JSON.parse(oldStrokesRaw);
+                  if (Array.isArray(parsedStrokes)) {
+                    const mStrokes = migrateLegacyStrokesToUuid(parsedStrokes, migrated.idMap, newSpaceId);
+                    localStorage.setItem(`greenlearn_strokes_${newSpaceId}`, JSON.stringify(mStrokes.strokes));
+                    localStorage.removeItem(`greenlearn_strokes_${oldSpaceId}`);
+                  }
+                }
+              }
+            } catch {
+              // ignore migration storage errors
+            }
+          }
         }
       }
     } catch {
@@ -1183,8 +1358,6 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
         const currentRoomSpace = spacesRef.current.find(s => s.id === urlRoomId);
 
         if (found) {
-          // Khi `found` là bàn thật của chủ sở hữu (đã tải từ Cloud), giữ nguyên dữ liệu Cloud
-          // để tránh bản cache Broadcast cũ từ Host ghi đè nội dung mới hơn trên Cloud.
           if (
             !ownedSpaceIdsRef.current.has(found.id) &&
             found.items.length === 0 &&
@@ -1196,7 +1369,6 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           return found.id;
         }
 
-        // Nếu chưa có, giữ lại không gian bàn học nhóm đã được sync từ Host
         const newSharedSpace: StudySpace = {
           id: urlRoomId,
           name: cached?.spaceName ? `Bàn học cùng bạn: ${cached.spaceName}` : (currentRoomSpace?.name || `Bàn học nhóm (${urlRoomId.slice(-6).toUpperCase()})`),
@@ -1216,55 +1388,154 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
       return spaceList[0]?.id || 'default';
     };
 
-    if (status === 'authenticated' && user?.id) {
-      StudySpaceService.loadSpaces(user.id)
-        .catch(() => [] as StudySpace[])
-        .then((cloudSpaces) => {
-          const ownedIds = new Set<string>();
-          for (const cs of cloudSpaces || []) {
-            ownedIds.add(cs.id);
-          }
-          const list = (cloudSpaces && cloudSpaces.length > 0)
-            ? [...cloudSpaces]
-            : ((localSpaces && localSpaces.length > 0) ? [...localSpaces] : []);
-          if (!cloudSpaces || cloudSpaces.length === 0) {
-            for (const ls of list) {
-              if (!ls.isEphemeralRoom) ownedIds.add(ls.id);
-            }
-          }
-          ownedSpaceIdsRef.current = ownedIds;
+    const hydrateAndApply = (list: StudySpace[], targetId: string) => {
+      if (cancelled) return;
+      setSpaces([...list]);
+      setActiveSpaceId(targetId);
 
-          if (list.length > 0) {
-            const targetId = resolveTargetSpaceId(list);
-            setSpaces([...list]);
-            setActiveSpaceId(targetId);
-            if (localSpaces && localSpaces.length > 0 && (!cloudSpaces || cloudSpaces.length === 0)) {
-              localSpaces
-                .filter(s => !s.isEphemeralRoom)
-                .forEach(s => StudySpaceService.saveSpace(s, user.id).catch(() => {}));
+      if (syncedRemoteSpaceRef.current?.strokes && syncedRemoteSpaceRef.current.strokes.length > 0) {
+        setStrokes(syncedRemoteSpaceRef.current.strokes);
+      } else {
+        try {
+          const savedStrokes = localStorage.getItem(`greenlearn_strokes_${targetId}`);
+          if (savedStrokes) {
+            const parsedStrokes = JSON.parse(savedStrokes);
+            if (Array.isArray(parsedStrokes)) {
+              const migratedStrokes = migrateLegacyStrokesToUuid(parsedStrokes, new Map(), targetId);
+              setStrokes(migratedStrokes.strokes);
             }
-            if (syncedRemoteSpaceRef.current?.strokes && syncedRemoteSpaceRef.current.strokes.length > 0) {
-              setStrokes(syncedRemoteSpaceRef.current.strokes);
-            }
-            setIsLoaded(true);
-          } else {
-            // Tài khoản mới chưa có bàn học -> Khởi tạo bàn học mẫu Demo
-            import('@/data/demoSpace').then(({ createDemoStudySpace }) => {
-              const demoSpace = createDemoStudySpace(user.id);
-              ownedSpaceIdsRef.current.add(demoSpace.id);
-              const demoList = [demoSpace];
-              const targetId = resolveTargetSpaceId(demoList);
-              setSpaces([...demoList]);
-              setActiveSpaceId(targetId);
-              StudySpaceService.saveSpace(demoSpace, user.id).catch(() => {});
-              if (syncedRemoteSpaceRef.current?.strokes && syncedRemoteSpaceRef.current.strokes.length > 0) {
-                setStrokes(syncedRemoteSpaceRef.current.strokes);
-              }
-              setIsLoaded(true);
-            });
           }
+        } catch {
+          // ignore
+        }
+      }
+      setIsLoaded(true);
+
+      void hydrateSpacesImagesFromIDB(list).then((hydrated) => {
+        if (cancelled || !hydrated) return;
+        setSpaces((prev) => {
+          const hydratedById = new Map(hydrated.map((s) => [s.id, s]));
+          return prev.map((s) => {
+            const hSpace = hydratedById.get(s.id);
+            if (!hSpace) return s;
+            const hItemsById = new Map(hSpace.items.map((it) => [it.id, it]));
+            return {
+              ...s,
+              items: s.items.map((it) => {
+                const hItem = hItemsById.get(it.id);
+                if (!hItem || !it.pages) return it;
+                const hPagesByNum = new Map(hItem.pages.map((p) => [p.pageNumber, p]));
+                return {
+                  ...it,
+                  pages: it.pages.map((p) =>
+                    !p.image && hPagesByNum.get(p.pageNumber)?.image
+                      ? { ...p, image: hPagesByNum.get(p.pageNumber)?.image }
+                      : p
+                  ),
+                };
+              }),
+            };
+          });
         });
-      return;
+      });
+    };
+
+    if (status === 'authenticated' && user?.id) {
+      const initAuthenticatedSpaces = async () => {
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          await OfflineQueue.flush().catch(() => ({ done: 0, failed: 0 }));
+        }
+
+        const cloudSpacesRaw = await StudySpaceService.loadSpaces(user.id).catch(() => [] as StudySpace[]);
+        if (cancelled) return;
+
+        const cloudMigrated = migrateLegacySpacesToUuid(cloudSpacesRaw || []);
+        const cloudSpaces = cloudMigrated.spaces;
+
+        const ownedIds = new Set<string>();
+        for (const cs of cloudSpaces) {
+          ownedIds.add(cs.id);
+        }
+
+        let list: StudySpace[] = [];
+        let hasUnsyncedLocal = false;
+
+        if (cloudSpaces.length > 0) {
+          const localById = new Map((localSpaces || []).map((ls) => [ls.id, ls]));
+          list = await Promise.all(
+            cloudSpaces.map(async (cs) => {
+              const ls = localById.get(cs.id);
+              const pending = ls ? await OfflineQueue.hasPendingForSpace(cs.id).catch(() => false) : false;
+              if (ls && pending) {
+                hasUnsyncedLocal = true;
+                return ls;
+              }
+              markDeskItemsSaved(cs.items, savedItemFingerprintsRef.current, cs.id);
+              markDeskPagesSaved(cs.items, savedPageFingerprintsRef.current, cs.id);
+              return cs;
+            })
+          );
+
+          if (localSpaces && localSpaces.length > 0) {
+            const existingIds = new Set(list.map((s) => s.id));
+            for (const ls of localSpaces) {
+              if (!ls.isEphemeralRoom && !existingIds.has(ls.id)) {
+                const pending = await OfflineQueue.hasPendingForSpace(ls.id).catch(() => false);
+                if (pending) {
+                  ownedIds.add(ls.id);
+                  list.push(ls);
+                  hasUnsyncedLocal = true;
+                }
+              }
+            }
+          }
+        } else if (localSpaces && localSpaces.length > 0) {
+          list = [...localSpaces];
+          for (const ls of list) {
+            if (!ls.isEphemeralRoom) ownedIds.add(ls.id);
+          }
+          hasUnsyncedLocal = true;
+        }
+
+        ownedSpaceIdsRef.current = ownedIds;
+
+        if (list.length > 0) {
+          const targetId = resolveTargetSpaceId(list);
+          hydrateAndApply(list, targetId);
+          if (localSpaces && localSpaces.length > 0 && cloudSpaces.length === 0) {
+            for (const s of localSpaces.filter((sp) => !sp.isEphemeralRoom)) {
+              void StudySpaceService.saveSpace(s, user.id)
+                .then(() =>
+                  s.items.length > 0 ? StudySpaceService.upsertItems(s.id, s.items) : Promise.resolve()
+                )
+                .catch(() => {});
+            }
+          }
+          if (hasUnsyncedLocal) {
+            hasPendingLocalChangesRef.current = true;
+          }
+        } else {
+          const { createDemoStudySpace } = await import('@/data/demoSpace');
+          if (cancelled) return;
+          const demoSpace = createDemoStudySpace(user.id);
+          ownedSpaceIdsRef.current.add(demoSpace.id);
+          const demoList = [demoSpace];
+          const targetId = resolveTargetSpaceId(demoList);
+          hydrateAndApply(demoList, targetId);
+          StudySpaceService.saveSpace(demoSpace, user.id)
+            .then(() =>
+              demoSpace.items.length > 0
+                ? StudySpaceService.upsertItems(demoSpace.id, demoSpace.items)
+                : Promise.resolve()
+            )
+            .catch(() => {});
+        }
+      };
+
+      void initAuthenticatedSpaces();
+      return () => {
+        cancelled = true;
+      };
     }
 
     // Khi là khách (Guest)
@@ -1276,12 +1547,11 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     }
     ownedSpaceIdsRef.current = localOwnedIds;
     const targetId = resolveTargetSpaceId(guestList);
-    setSpaces([...guestList]);
-    setActiveSpaceId(targetId);
-    if (syncedRemoteSpaceRef.current?.strokes && syncedRemoteSpaceRef.current.strokes.length > 0) {
-      setStrokes(syncedRemoteSpaceRef.current.strokes);
-    }
-    setIsLoaded(true);
+    hydrateAndApply(guestList, targetId);
+
+    return () => {
+      cancelled = true;
+    };
   }, [status, user?.id]);
 
   // Kiểm tra liên tục nếu URL thay đổi ?space=XYZ
@@ -1317,6 +1587,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   }, [isLoaded, activeSpaceId]);
 
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [saveErrorMessage, setSaveErrorMessage] = useState<string | null>(null);
   const saveStatusRef = useRef(saveStatus);
   saveStatusRef.current = saveStatus;
   const isLoadedRef = useRef(isLoaded);
@@ -1345,7 +1616,10 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
         activeGuestRoomIdRef.current,
         ownedSpaceIdsRef.current
       );
-      localStorage.setItem('greenlearn_spaces', JSON.stringify(persistable));
+      saveSpacesToLocalStorageSafely(persistable);
+    } catch {}
+
+    try {
       if (
         resolvedId === currentActiveId &&
         currentActiveId !== activeGuestRoomIdRef.current &&
@@ -1407,33 +1681,39 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           strokesToSave,
           currentUserId
         );
+        setSaveErrorMessage('Thiết bị đang ngoại tuyến');
         setSaveStatus('error');
         return false;
       }
 
       setSaveStatus('saving');
+      setSaveErrorMessage(null);
       try {
+        // Ghi tuần tự theo cây phụ thuộc khóa ngoại: study_spaces -> desk_documents (+ pages) -> threads & strokes
+        await StudySpaceService.saveSpace(curSpace, currentUserId);
+        if (changedItems.length > 0) {
+          await StudySpaceService.upsertItems(curSpace.id, changedItems, { skipPagesForItemIds });
+        }
         await Promise.all([
-          StudySpaceService.saveSpace(curSpace, currentUserId),
-          changedItems.length > 0
-            ? StudySpaceService.upsertItems(curSpace.id, changedItems, { skipPagesForItemIds })
-            : Promise.resolve(),
           curSpace.threads && curSpace.threads.length > 0
             ? StudySpaceService.saveThreads(curSpace.id, curSpace.threads)
             : Promise.resolve(),
           strokesToSave.length > 0
             ? StudySpaceService.saveStrokes(curSpace.id, strokesToSave, currentUserId)
-            : Promise.resolve()
+            : Promise.resolve(),
         ]);
+
         markDeskItemsSaved(curSpace.items, savedItemFingerprintsRef.current, curSpace.id);
         markDeskPagesSaved(curSpace.items, savedPageFingerprintsRef.current, curSpace.id);
         void OfflineQueue.clearForSpace(curSpace.id);
+        setSaveErrorMessage(null);
         setSaveStatus('saved');
         savedResetTimerRef.current = setTimeout(() => {
           setSaveStatus(prev => (prev === 'saved' ? 'idle' : prev));
         }, 2500);
         return true;
       } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'Lỗi lưu dữ liệu lên Cloud';
         console.warn('Lỗi lưu cloud:', err);
         void StudySpaceService.enqueueOfflineSync(
           curSpace,
@@ -1442,10 +1722,12 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           strokesToSave,
           currentUserId
         );
+        setSaveErrorMessage(errMsg);
         setSaveStatus('error');
         return false;
       }
     } else {
+      setSaveErrorMessage(null);
       setSaveStatus('saved');
       savedResetTimerRef.current = setTimeout(() => {
         setSaveStatus(prev => (prev === 'saved' ? 'idle' : prev));
@@ -1589,7 +1871,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
             activeGuestRoomIdRef.current,
             ownedSpaceIdsRef.current
           );
-          localStorage.setItem('greenlearn_spaces', JSON.stringify(persistable));
+          saveSpacesToLocalStorageSafely(persistable);
           if (spaceId !== activeGuestRoomIdRef.current) {
             localStorage.setItem('greenlearn_active_space_id', spaceId);
           }
@@ -1602,7 +1884,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   };
 
   const createSpace = (name: string, subject: string) => {
-    const newSpaceId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `space-${Date.now()}`;
+    const newSpaceId = createUuid();
     ownedSpaceIdsRef.current.add(newSpaceId);
     const nowIso = new Date().toISOString();
     const newSpace: StudySpace = {
@@ -1621,11 +1903,8 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     setSpaces(prev => {
       const next = [...prev, newSpace];
       try {
-        localStorage.setItem(
-          'greenlearn_spaces',
-          JSON.stringify(
-            filterSpacesForPersistence(next, activeGuestRoomIdRef.current, ownedSpaceIdsRef.current)
-          )
+        saveSpacesToLocalStorageSafely(
+          filterSpacesForPersistence(next, activeGuestRoomIdRef.current, ownedSpaceIdsRef.current)
         );
         localStorage.setItem('greenlearn_active_space_id', newSpace.id);
       } catch {
@@ -1637,7 +1916,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   };
 
   const createSpaceFromTemplate = (templateType: 'blank' | 'midterm' | 'curriculum_exam' | 'group_study', customName?: string): string => {
-    const newSpaceId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `space-${Date.now()}`;
+    const newSpaceId = createUuid();
     ownedSpaceIdsRef.current.add(newSpaceId);
     let name = customName || 'Bàn học mới';
     let subject = 'Học tập';
@@ -1652,7 +1931,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
       subject = 'Ôn tập';
       items = [
         {
-          id: `book-${Date.now()}`,
+          id: createUuid(),
           type: 'book',
           title: 'Giáo trình Ôn Thi Giữa Kỳ',
           x: 160,
@@ -1666,13 +1945,13 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           isBinder: false,
           pages: [
             {
-              id: 'p-mid-1',
+              id: createUuid(),
               pageNumber: 1,
               title: 'Chương 1: Trọng tâm lý thuyết',
               text: 'Tổng hợp các định lý, công thức và bài toán điển hình trong đề thi giữa kỳ.\n\n• Định nghĩa và điều kiện áp dụng\n• Các bước biến đổi và ví dụ minh họa'
             },
             {
-              id: 'p-mid-2',
+              id: createUuid(),
               pageNumber: 2,
               title: 'Chương 2: Dạng bài tập tính toán',
               text: 'Phương pháp giải nhanh trắc nghiệm và tự luận các dạng bài thường gặp.'
@@ -1680,7 +1959,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           ]
         },
         {
-          id: `note-${Date.now()}`,
+          id: createUuid(),
           type: 'sticky_note',
           title: 'Ghi chú ôn thi',
           x: 1120,
@@ -1700,7 +1979,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
       subject = 'Luyện đề';
       items = [
         {
-          id: `paper-theory-${Date.now()}`,
+          id: createUuid(),
           type: 'paper',
           title: 'Tờ Tóm Tắt Giáo Trình',
           x: 140,
@@ -1714,7 +1993,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           isBinder: false,
           pages: [
             {
-              id: 'p-theory-1',
+              id: createUuid(),
               pageNumber: 1,
               title: 'Tóm Tắt Giáo Trình',
               text: 'Các công thức cốt lõi và định nghĩa trọng tâm cần tra cứu nhanh khi giải đề.'
@@ -1722,7 +2001,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           ]
         },
         {
-          id: `paper-exam-${Date.now()}`,
+          id: createUuid(),
           type: 'paper',
           title: 'Đề Thi Thử Tốt Nghiệp & Học Phần',
           x: 640,
@@ -1736,7 +2015,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           isBinder: false,
           pages: [
             {
-              id: 'p-exam-1',
+              id: createUuid(),
               pageNumber: 1,
               title: 'Đề Thi Thử',
               text: 'Câu 1: Cho hàm số f(x). Khẳng định nào sau đây đúng?\nA. Đạo hàm bằng 0 tại cực trị\nB. f(x) luôn đồng biến\nC. f(x) không liên tục'
@@ -1744,7 +2023,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           ]
         },
         {
-          id: `note-${Date.now()}`,
+          id: createUuid(),
           type: 'sticky_note',
           title: 'Nháp làm bài',
           x: 1100,
@@ -1764,7 +2043,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
       subject = 'Học nhóm';
       items = [
         {
-          id: `book-group-${Date.now()}`,
+          id: createUuid(),
           type: 'book',
           title: 'Tài Liệu Thảo Luận Nhóm',
           x: 160,
@@ -1778,7 +2057,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           isBinder: false,
           pages: [
             {
-              id: 'p-group-1',
+              id: createUuid(),
               pageNumber: 1,
               title: 'Chương 1: Đề tài nghiên cứu nhóm',
               text: 'Phân công nhiệm vụ nhóm:\n• Bạn 1: Đọc và tóm tắt lý thuyết\n• Bạn 2: Thu thập dữ liệu và lập trình mô hình\n• Bạn 3: Thiết kế slide thuyết trình'
@@ -1786,7 +2065,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           ]
         },
         {
-          id: `note-group-1-${Date.now()}`,
+          id: createUuid(),
           type: 'sticky_note',
           title: 'Ý kiến bạn A',
           x: 1120,
@@ -1816,15 +2095,18 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     };
 
     if (status === 'authenticated' && user?.id) {
-      StudySpaceService.saveSpace(newSpace, user.id).catch(() => {});
+      StudySpaceService.saveSpace(newSpace, user.id)
+        .then(() =>
+          newSpace.items.length > 0
+            ? StudySpaceService.upsertItems(newSpace.id, newSpace.items)
+            : Promise.resolve()
+        )
+        .catch(() => {});
     }
     try {
       const updatedSpaces = [...spaces, newSpace];
-      localStorage.setItem(
-        'greenlearn_spaces',
-        JSON.stringify(
-          filterSpacesForPersistence(updatedSpaces, activeGuestRoomIdRef.current, ownedSpaceIdsRef.current)
-        )
+      saveSpacesToLocalStorageSafely(
+        filterSpacesForPersistence(updatedSpaces, activeGuestRoomIdRef.current, ownedSpaceIdsRef.current)
       );
       localStorage.setItem('greenlearn_active_space_id', newSpaceId);
     } catch {
@@ -1846,7 +2128,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     let nextSpaces = remaining;
     if (nextSpaces.length === 0) {
       const fallbackSpace: StudySpace = {
-        id: `space-${Date.now()}`,
+        id: createUuid(),
         name: 'Bàn học cá nhân',
         subject: 'Toán học & Khoa học',
         description: 'Bàn học mới được tạo tự động',
@@ -1867,11 +2149,8 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     setSpaces(nextSpaces);
 
     try {
-      localStorage.setItem(
-        'greenlearn_spaces',
-        JSON.stringify(
-          filterSpacesForPersistence(nextSpaces, activeGuestRoomIdRef.current, ownedSpaceIdsRef.current)
-        )
+      saveSpacesToLocalStorageSafely(
+        filterSpacesForPersistence(nextSpaces, activeGuestRoomIdRef.current, ownedSpaceIdsRef.current)
       );
       if (nextActiveId !== activeGuestRoomIdRef.current) {
         localStorage.setItem('greenlearn_active_space_id', nextActiveId);
@@ -1918,11 +2197,8 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
         };
       });
       try {
-        localStorage.setItem(
-          'greenlearn_spaces',
-          JSON.stringify(
-            filterSpacesForPersistence(next, activeGuestRoomIdRef.current, ownedSpaceIdsRef.current)
-          )
+        saveSpacesToLocalStorageSafely(
+          filterSpacesForPersistence(next, activeGuestRoomIdRef.current, ownedSpaceIdsRef.current)
         );
       } catch (err) {}
       return next;
@@ -2226,7 +2502,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     let newItem: DeskItem;
     if (marketItem.type === 'exam' && marketItem.examQuestions && marketItem.examQuestions.length > 0) {
       newItem = {
-        id: `exam-${Date.now()}`,
+        id: createUuid(),
         type: 'paper',
         title: normalizeNFC(marketItem.title),
         x: 380 + Math.random() * 40,
@@ -2250,7 +2526,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
         },
         pages: [
           {
-            id: `p-exam-market-${Date.now()}`,
+            id: createUuid(),
             pageNumber: 1,
             title: normalizeNFC(marketItem.title),
             text: normalizeNFC(`${marketItem.summary || ''}\n\n${marketItem.previewText || ''}`)
@@ -2269,7 +2545,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
           ];
       
       const pages: PageContent[] = rawPages.map((p: any, idx: number) => ({
-        id: `p-${Date.now()}-${idx}`,
+        id: createUuid(),
         pageNumber: idx + 1,
         title: normalizeNFC(p.title || `Trang ${idx + 1}`),
         text: normalizeNFC(p.text || ''),
@@ -2277,7 +2553,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
       }));
 
       newItem = {
-        id: `doc-${Date.now()}`,
+        id: createUuid(),
         type: isBook ? 'book' : 'paper',
         title: normalizeNFC(marketItem.title),
         x: 320 + Math.random() * 60,
@@ -2511,7 +2787,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
       ...targetItem.pages,
       ...draggedItem.pages.map((p, idx) => ({
         ...p,
-        id: `p-${Date.now()}-${idx}`,
+        id: createUuid(),
         pageNumber: targetItem.pages.length + idx + 1
       }))
     ];
@@ -2566,7 +2842,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
       .map((p, idx) => ({ ...p, pageNumber: idx + 1 }));
 
     const newPaperSheet: DeskItem = {
-      id: `paper-detached-${Date.now()}`,
+      id: createUuid(),
       type: 'paper',
       title: detachedPage.title || `Trích từ: ${book.title} (Trang ${detachedPage.pageNumber})`,
       x: book.x + 380,
@@ -2608,7 +2884,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   };
 
   const addPageToBook = (bookId: string, pageData?: { title?: string; text?: string; image?: string }): string => {
-    const pageId = `p-${Date.now()}`;
+    const pageId = createUuid();
     setSpaces(sList =>
       sList.map(s => {
         if (s.id !== activeSpaceId) return s;
@@ -2638,7 +2914,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
 
   const addStickyNote = (text = '', x?: number, y?: number, color = '#fef08a', width?: number, height?: number): string => {
     if (!isApplyingRemoteAction.current && isViewerSession()) return '';
-    const noteId = `sticky-${Date.now()}`;
+    const noteId = createUuid();
     const w = width || 220;
     const h = height || 200;
 
@@ -2689,7 +2965,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   };
 
   const addCodeBlock = (snippet = '', x?: number, y?: number, language = 'javascript'): string => {
-    const codeId = `code-${Date.now()}`;
+    const codeId = createUuid();
     const w = 480;
     const h = 200;
 
@@ -2736,7 +3012,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
   };
 
   const addMindMapNode = (text = '', x?: number, y?: number, parentId?: string, color = '#a855f7'): string => {
-    const mindId = `mind-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const mindId = createUuid();
     const w = 240;
     const h = 64;
 
@@ -2790,7 +3066,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     customWidth?: number,
     customHeight?: number
   ): string => {
-    const stickerId = `sticker-${Date.now()}`;
+    const stickerId = createUuid();
     const w = customWidth || sticker.width || (sticker.type === 'gif' ? 260 : sticker.type === 'sticker' ? 140 : 100);
     const h = customHeight || sticker.height || (sticker.type === 'gif' ? 200 : sticker.type === 'sticker' ? 140 : 100);
 
@@ -2836,7 +3112,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
 
   const addVoiceNote = (voiceData: import('@/types/studyspace').VoiceNoteData, x?: number, y?: number): string => {
     if (!isApplyingRemoteAction.current && isViewerSession()) return '';
-    const voiceId = `voice-${Date.now()}`;
+    const voiceId = createUuid();
     const w = 340;
     const h = 76;
 
@@ -2958,7 +3234,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     const placeX = sourceItem ? sourceItem.x + (sourceItem.type === 'book' ? 750 : 390) : 500;
     const placeY = sourceItem ? sourceItem.y + 30 : 300;
 
-    const stickyId = `sticky-inteline-${Date.now()}`;
+    const stickyId = createUuid();
     const stickyText = `[INTELINE TRÍ TUỆ TỪNG DÒNG]\n"${params.selectedText.slice(0, 90)}..."\n\nTrả lời:\n${params.answer}`;
 
     const newSticky: DeskItem = {
@@ -2977,7 +3253,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
       pages: []
     };
 
-    const threadId = `thread-${Date.now()}`;
+    const threadId = createUuid();
     const newThread: IntelineThread = {
       id: threadId,
       sourceItemId: params.sourceItemId,
@@ -3011,7 +3287,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     coverColor = 'brown',
     initialPages?: { title?: string; text: string; image?: string }[]
   ): string => {
-    const bookId = `doc-book-${Date.now()}`;
+    const bookId = createUuid();
     const w = 980;
     const h = 640;
 
@@ -3027,25 +3303,25 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
 
     const defaultPages = [
       {
-        id: `p-${Date.now()}-1`,
+        id: createUuid(),
         pageNumber: 1,
         title: 'Mục lục & Giới thiệu',
         text: `# ${title}\n\nChào mừng bạn đến với cuốn sổ tay học tập trên GreenLearn.\n\n### Hướng dẫn sử dụng:\n- Sử dụng các tab bookmark bên cạnh phải để lật nhanh giữa các trang.\n- Bấm công cụ STudy hoặc Inteline để trò chuyện hỏi đáp sâu với AI.\n- Ghi chú hoặc vẽ tự do trực tiếp lên mặt sách.`
       },
       {
-        id: `p-${Date.now()}-2`,
+        id: createUuid(),
         pageNumber: 2,
         title: 'Phần 1: Kiến thức trọng tâm',
         text: `### 1. Khái niệm cốt lõi\n\nGhi chú các định nghĩa, định lý và công thức then chốt tại đây.\n\n$$\\int_{-\\infty}^{\\infty} e^{-x^2} dx = \\sqrt{\\pi}$$\n\n### 2. Điểm cần lưu ý\n- Nắm vững bản chất trước khi giải bài tập mẫu.\n- Liên kết với các sơ đồ tư duy liên quan trên bàn học.`
       },
       {
-        id: `p-${Date.now()}-3`,
+        id: createUuid(),
         pageNumber: 3,
         title: 'Phần 2: Ví dụ minh họa & Ứng dụng',
         text: `### Ví dụ áp dụng thực tế:\n\nCho hàm mục tiêu tối ưu hóa:\n$$\\min_{x} f(x) \\quad \\text{với ràng buộc} \\quad g(x) \\le 0$$\n\nCác bước giải chi tiết:\n1. Xác định hàm mục tiêu và tập ràng buộc khả thi.\n2. Lập hàm Lagrange tương ứng.\n3. Giải hệ phương trình điều kiện KKT.`
       },
       {
-        id: `p-${Date.now()}-4`,
+        id: createUuid(),
         pageNumber: 4,
         title: 'Phần 3: Bài tập rèn luyện & Tổng kết',
         text: `### Câu hỏi tự kiểm tra:\n1. Nêu sự khác biệt giữa hai phương pháp tiếp cận chính.\n2. Phân tích độ phức tạp thuật toán và đánh giá hiệu năng.\n\n*Ghi chú ôn tập:* Hoàn thành bộ thẻ ghi nhớ flashcards và bài kiểm tra AI tương ứng.`
@@ -3054,7 +3330,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
 
     const pages: PageContent[] = initialPages !== undefined
       ? initialPages.map((p, idx) => ({
-          id: `p-${Date.now()}-${idx + 1}`,
+          id: createUuid(),
           pageNumber: idx + 1,
           title: normalizeNFC(p.title || `Trang ${idx + 1}`),
           text: normalizeNFC(p.text),
@@ -3107,17 +3383,30 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
         payload: { item: stripItemForRealtimeBroadcast(newBook) }
       });
       if (newBook.pages && newBook.pages.length > 0) {
-        const pageChunks = sanitizePagesForRealtimeChunks(newBook.pages, 20);
-        pageChunks.forEach((chunk, idx) => {
-          broadcastDeskActionRef.current({
-            type: 'SYNC_ITEM_PAGES',
-            payload: {
-              itemId: newBook.id,
-              pages: chunk,
-              isFirstChunk: idx === 0
+        broadcastItemPagesChunks(newBook.id, newBook.pages);
+        if (
+          isMultiplayerHostRef.current &&
+          multiplayerPeersRef.current.length > 0 &&
+          userIdRef.current &&
+          multiplayerRoomIdRef.current &&
+          newBook.pages.some(p => p.image?.startsWith('data:'))
+        ) {
+          const initialPageNums = newBook.pages.slice(0, 4).map(p => p.pageNumber);
+          void RoomBookImageService.ensureUploadedAndSignedUrls({
+            userId: userIdRef.current,
+            roomId: multiplayerRoomIdRef.current,
+            itemId: newBook.id,
+            pages: newBook.pages,
+            pageNumbers: initialPageNums,
+          }).then((urls) => {
+            if (Object.keys(urls).length > 0) {
+              broadcastDeskActionRef.current({
+                type: 'PAGE_URLS',
+                payload: { targetId: 'all', itemId: newBook.id, urls },
+              });
             }
           });
-        });
+        }
       }
     }
     return bookId;
@@ -3142,7 +3431,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
       : 'book';
 
     const pages: PageContent[] = rawPages.map((p, idx) => ({
-      id: `p-${Date.now()}-${idx}`,
+      id: createUuid(),
       pageNumber: idx + 1,
       title: normalizeNFC(p.title || `Trang ${idx + 1}`),
       text: normalizeNFC(p.text),
@@ -3150,7 +3439,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     }));
 
     const newItem: DeskItem = {
-      id: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `doc-${Date.now()}`,
+      id: createUuid(),
       type,
       title: normalizeNFC(title),
       x: 320 + Math.random() * 80,
@@ -3189,17 +3478,30 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
         payload: { item: stripItemForRealtimeBroadcast(newItem) }
       });
       if (newItem.pages && newItem.pages.length > 0) {
-        const pageChunks = sanitizePagesForRealtimeChunks(newItem.pages, 20);
-        pageChunks.forEach((chunk, idx) => {
-          broadcastDeskActionRef.current({
-            type: 'SYNC_ITEM_PAGES',
-            payload: {
-              itemId: newItem.id,
-              pages: chunk,
-              isFirstChunk: idx === 0
+        broadcastItemPagesChunks(newItem.id, newItem.pages);
+        if (
+          isMultiplayerHostRef.current &&
+          multiplayerPeersRef.current.length > 0 &&
+          userIdRef.current &&
+          multiplayerRoomIdRef.current &&
+          newItem.pages.some(p => p.image?.startsWith('data:'))
+        ) {
+          const initialPageNums = newItem.pages.slice(0, 4).map(p => p.pageNumber);
+          void RoomBookImageService.ensureUploadedAndSignedUrls({
+            userId: userIdRef.current,
+            roomId: multiplayerRoomIdRef.current,
+            itemId: newItem.id,
+            pages: newItem.pages,
+            pageNumbers: initialPageNums,
+          }).then((urls) => {
+            if (Object.keys(urls).length > 0) {
+              broadcastDeskActionRef.current({
+                type: 'PAGE_URLS',
+                payload: { targetId: 'all', itemId: newItem.id, urls },
+              });
             }
           });
-        });
+        }
       }
     }
   };
@@ -3209,7 +3511,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     sheets?: import('@/types/studyspace').SpreadsheetSheet[]
   ): string => {
     if (!isApplyingRemoteAction.current && isViewerSession()) return '';
-    const itemId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `sheet-${Date.now()}`;
+    const itemId = createUuid();
     const defaultSheets = sheets || [
       {
         name: 'Trang 1',
@@ -3236,7 +3538,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
       width: 580,
       height: 400,
       pages: defaultSheets.map((s, idx) => ({
-        id: `p-${idx + 1}-${Date.now()}`,
+        id: createUuid(),
         pageNumber: idx + 1,
         title: s.name,
         text: s.rows.map(r => r.join(' | ')).join('\n'),
@@ -3262,17 +3564,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
         payload: { item: stripItemForRealtimeBroadcast(newItem) }
       });
       if (newItem.pages && newItem.pages.length > 0) {
-        const pageChunks = sanitizePagesForRealtimeChunks(newItem.pages, 20);
-        pageChunks.forEach((chunk, idx) => {
-          broadcastDeskActionRef.current({
-            type: 'SYNC_ITEM_PAGES',
-            payload: {
-              itemId: newItem.id,
-              pages: chunk,
-              isFirstChunk: idx === 0
-            }
-          });
-        });
+        broadcastItemPagesChunks(newItem.id, newItem.pages);
       }
     }
     return itemId;
@@ -3283,17 +3575,17 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     slides?: import('@/types/studyspace').PresentationSlide[]
   ): string => {
     if (!isApplyingRemoteAction.current && isViewerSession()) return '';
-    const itemId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pres-${Date.now()}`;
+    const itemId = createUuid();
     const defaultSlides = slides || [
       {
-        id: `slide-1-${Date.now()}`,
+        id: createUuid(),
         slideNumber: 1,
         title: 'Tiêu Đề Bài Thuyết Trình',
         body: 'Thuyết trình nhóm học tập GreenLearn\n\nNội dung chính và tóm tắt đề tài.',
         notes: 'Chào mừng các bạn đến với buổi thuyết trình!',
       },
       {
-        id: `slide-2-${Date.now()}`,
+        id: createUuid(),
         slideNumber: 2,
         title: 'Mục Tiêu & Phương Pháp',
         body: '1. Khám phá kiến thức cốt lõi\n2. Phân tích số liệu và giải pháp\n3. Thảo luận và phản biện nhóm',
@@ -3315,7 +3607,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
       width: 620,
       height: 400,
       pages: defaultSlides.map((s, idx) => ({
-        id: s.id,
+        id: isValidUuid(s.id) ? s.id : createUuid(),
         pageNumber: idx + 1,
         title: s.title,
         text: `## ${s.title}\n\n${s.body}`,
@@ -3342,17 +3634,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
         payload: { item: stripItemForRealtimeBroadcast(newItem) }
       });
       if (newItem.pages && newItem.pages.length > 0) {
-        const pageChunks = sanitizePagesForRealtimeChunks(newItem.pages, 20);
-        pageChunks.forEach((chunk, idx) => {
-          broadcastDeskActionRef.current({
-            type: 'SYNC_ITEM_PAGES',
-            payload: {
-              itemId: newItem.id,
-              pages: chunk,
-              isFirstChunk: idx === 0
-            }
-          });
-        });
+        broadcastItemPagesChunks(newItem.id, newItem.pages);
       }
     }
     return itemId;
@@ -3364,7 +3646,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
     timeLimitMinutes = 15,
     pos?: { x: number; y: number }
   ): string => {
-    const sheetId = `exam-${Date.now()}`;
+    const sheetId = createUuid();
     const NOTE_COLORS = ['#fef08a', '#fed7aa', '#bbf7d0', '#bae6fd', '#fbcfe8'];
     const randomColor = NOTE_COLORS[Math.floor(Math.random() * NOTE_COLORS.length)];
 
@@ -3392,7 +3674,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
         totalQuestions: questions.length
       },
       pages: [{
-        id: `p-exam-${sheetId}`,
+        id: createUuid(),
         pageNumber: 1,
         title: normalizeNFC(title),
         text: questions.map((q, idx) => `Câu ${idx + 1}: ${q.question}`).join('\n\n')
@@ -3504,6 +3786,10 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
         void RoomBookImageService.cleanupItemFiles(multiplayerRoomId, id);
       }
     }
+    void deleteItemPageImagesFromIDB(id);
+    const curId = activeSpaceIdRef.current;
+    savedItemFingerprintsRef.current.get(curId)?.delete(id);
+    savedPageFingerprintsRef.current.get(curId)?.delete(id);
     setSpaces(sList =>
       sList.map(s => {
         if (s.id !== activeSpaceId) return s;
@@ -3632,6 +3918,7 @@ export function StudySpaceProvider({ children }: { children: React.ReactNode }) 
         isViewerSession,
         isViewer,
         saveStatus,
+        saveErrorMessage,
         saveCurrentSpaceImmediately,
         externalHighlightIds,
         // WebRTC Voice Chat State & Controls

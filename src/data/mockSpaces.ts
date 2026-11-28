@@ -2,7 +2,7 @@ import { StudySpace } from '@/types/studyspace';
 
 export const INITIAL_SPACES: StudySpace[] = [
   {
-    id: 'space-ai-math',
+    id: '10000000-0000-4000-8000-000000000001',
     name: 'Toán cho Trí tuệ Nhân tạo',
     subject: 'Khoa học Máy tính',
     description: 'Không gian nghiên cứu Đại số tuyến tính, Giải tích đa biến và Tối ưu hoá cho AI.',
@@ -11,7 +11,7 @@ export const INITIAL_SPACES: StudySpace[] = [
     lastOpenedAt: '2026-01-01T00:00:00.000Z',
     items: [
       {
-        id: 'doc-book-ml',
+        id: '20000000-0000-4000-8000-000000000001',
         type: 'book',
         title: 'Giáo trình Cơ Sở Machine Learning & Deep Learning',
         x: 160,
@@ -152,7 +152,7 @@ Ghi chú từ ViTudy: Hãy dùng tính năng Inteline bôi đen bất kỳ công
         ]
       },
       {
-        id: 'doc-paper-derivative',
+        id: '20000000-0000-4000-8000-000000000002',
         type: 'paper',
         title: 'Công thức Đạo hàm Cơ bản',
         x: -280,
@@ -181,7 +181,7 @@ Ghi chú từ ViTudy: Hãy dùng tính năng Inteline bôi đen bất kỳ công
         ]
       },
       {
-        id: 'doc-roadmap-ml',
+        id: '20000000-0000-4000-8000-000000000003',
         type: 'paper',
         title: 'Lộ trình Ôn tập Machine Learning',
         x: -280,
@@ -211,7 +211,7 @@ Ghi chú từ ViTudy: Hãy dùng tính năng Inteline bôi đen bất kỳ công
         ]
       },
       {
-        id: 'doc-paper-gradient',
+        id: '20000000-0000-4000-8000-000000000004',
         type: 'paper',
         title: 'Gradient trong Không gian Đa chiều',
         x: 1120,
@@ -240,7 +240,7 @@ $$\\nabla f = \\left[ \\frac{\\partial f}{\\partial x_1}, \\frac{\\partial f}{\\
         ]
       },
       {
-        id: 'doc-sticky-1',
+        id: '20000000-0000-4000-8000-000000000005',
         type: 'sticky_note',
         title: 'Ghi chú nhớ ôn thi',
         x: 1120,
@@ -257,12 +257,12 @@ $$\\nabla f = \\left[ \\frac{\\partial f}{\\partial x_1}, \\frac{\\partial f}{\\
     ],
     threads: [
       {
-        id: 'thread-demo-1',
-        sourceItemId: 'doc-book-ml',
+        id: '30000000-0000-4000-8000-000000000001',
+        sourceItemId: '20000000-0000-4000-8000-000000000001',
         sourcePageNumber: 1,
         selectedText: 'Supervised Learning (Học có giám sát)',
         sourceOffset: { x: 300, y: 140 },
-        targetStickyId: 'doc-sticky-1',
+        targetStickyId: '20000000-0000-4000-8000-000000000005',
         question: 'Tại sao cần ghi nhớ kỹ phần Học có giám sát?',
         answer: 'Vì đây là trọng tâm 40% câu hỏi trong đề thi giữa kỳ.',
         createdAt: '2026-01-01T00:00:00.000Z'
@@ -270,7 +270,7 @@ $$\\nabla f = \\left[ \\frac{\\partial f}{\\partial x_1}, \\frac{\\partial f}{\\
     ]
   },
   {
-    id: 'space-ml-deep-learning',
+    id: '10000000-0000-4000-8000-000000000002',
     name: 'Cơ sở Machine Learning & Deep Learning',
     subject: 'Khoa học Dữ liệu',
     description: 'Giáo trình, ma trận nhầm lẫn',
@@ -279,7 +279,7 @@ $$\\nabla f = \\left[ \\frac{\\partial f}{\\partial x_1}, \\frac{\\partial f}{\\
     lastOpenedAt: '2026-01-02T00:00:00.000Z',
     items: [
       {
-        id: 'doc-book-dl',
+        id: '20000000-0000-4000-8000-000000000006',
         type: 'book',
         title: 'Cơ sở Machine Learning & Deep Learning',
         x: 160,
@@ -314,7 +314,7 @@ Hàm kích hoạt (Activation Function) phi tuyến tính đưa tính phi tuyế
         ]
       },
       {
-        id: 'doc-sticky-dl-1',
+        id: '20000000-0000-4000-8000-000000000007',
         type: 'sticky_note',
         title: 'Ghi chú ma trận nhầm lẫn',
         x: 1120,

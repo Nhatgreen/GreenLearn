@@ -99,9 +99,13 @@ export function isAuthorizedSyncActionSender(
   actionType: string,
   senderId: string | undefined,
   isHost: boolean,
-  hostPeerIds: Set<string>
+  hostPeerIds: Set<string>,
+  editorPeerIds?: Set<string>
 ): boolean {
   if (!SYNC_AUTHORITATIVE_ACTION_TYPES.has(actionType)) {
+    return true;
+  }
+  if (actionType === 'SYNC_ITEM_PAGES' && senderId && editorPeerIds?.has(senderId)) {
     return true;
   }
   if (isHost) {
@@ -268,6 +272,7 @@ export function useRealtimeMultiplayer(
   const handledRequestIdsRef = useRef<Set<string>>(new Set());
   const hasReceivedSyncRef = useRef<boolean>(false);
   const hostPeerIdsRef = useRef<Set<string>>(new Set());
+  const editorPeerIdsRef = useRef<Set<string>>(new Set());
   const userId = useRef<string>(`user-${Math.random().toString(36).substring(2, 9)}`).current;
   const localAvatarColor = useRef<string>(
     PRESET_AVATAR_COLORS[Math.floor(Math.random() * PRESET_AVATAR_COLORS.length)]
@@ -360,10 +365,14 @@ export function useRealtimeMultiplayer(
 
       const peerList: PeerUser[] = [];
       const nextHostIds = new Set<string>();
+      const nextEditorIds = new Set<string>();
       Object.keys(state).forEach((key) => {
         const userState = state[key]?.[0];
         if (userState && (userState.isPresenter || userState.role === 'owner')) {
           nextHostIds.add(userState.id || key);
+        }
+        if (userState && userState.role === 'editor' && key !== userId) {
+          nextEditorIds.add(userState.id || key);
         }
         if (key !== userId) {
           if (userState) {
@@ -382,6 +391,7 @@ export function useRealtimeMultiplayer(
       });
 
       hostPeerIdsRef.current = nextHostIds;
+      editorPeerIdsRef.current = nextEditorIds;
       setPeers(peerList);
     });
 
@@ -424,6 +434,9 @@ export function useRealtimeMultiplayer(
         for (const p of newPresences) {
           if (p && (p.isPresenter || p.role === 'owner')) {
             hostPeerIdsRef.current.add(p.id || key);
+          }
+          if (p && p.role === 'editor' && (p.id || key) !== userId) {
+            editorPeerIdsRef.current.add(p.id || key);
           }
         }
       }
@@ -478,7 +491,8 @@ export function useRealtimeMultiplayer(
           action.type,
           (action as any).senderId,
           isHost,
-          hostPeerIdsRef.current
+          hostPeerIdsRef.current,
+          editorPeerIdsRef.current
         )
       ) {
         return;
@@ -535,6 +549,7 @@ export function useRealtimeMultiplayer(
       clearRetryTimers();
       hasReceivedSyncRef.current = false;
       hostPeerIdsRef.current.clear();
+      editorPeerIdsRef.current.clear();
       try {
         channel.untrack();
         channel.unsubscribe();

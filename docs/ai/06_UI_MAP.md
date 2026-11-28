@@ -40,9 +40,9 @@ RootLayout (src/app/layout.tsx)
 
 ### 1. HUD Góc Trên-Trái: Quản Lý Bàn, Đổi Tên & Chỉ Báo Đồng Bộ Cloud
 * **Vị trí file:** [`src/components/hud/TopLeftNav.tsx`](file:///home/nhat/Documents/DUT/GreenLearn/src/components/hud/TopLeftNav.tsx) (`TopLeftNav`, `CloudSyncIndicator`)
-* **Context/State phụ thuộc:** `useStudySpace()` (`spaces`, `activeSpaceId`, `activeSpace`, `switchSpace`, `createSpace`, `renameSpace`, `searchQuery`, `setSearchQuery`, `saveStatus`, `saveCurrentSpaceImmediately`).
+* **Context/State phụ thuộc:** `useStudySpace()` (`spaces`, `activeSpaceId`, `activeSpace`, `switchSpace`, `createSpace`, `renameSpace`, `searchQuery`, `setSearchQuery`, `saveStatus`, `saveErrorMessage`, `saveCurrentSpaceImmediately`).
 * **Bảng màu:** Monochromatic (Nền `white/95`, viền `slate-300`, chữ `slate-900`), trạng thái Cloud xanh GreenLearn `#16A34A` / cảnh báo đỏ khi lỗi mạng.
-* **Tính năng:** Chuyển đổi bàn học, tạo bàn học mới, nút bút chì `Pencil` đổi tên bàn học hiện tại và đổi tên từng bàn học trong dropdown qua modal React Portal (`z-[9995]`), và biểu tượng đám mây gọn nhẹ `CloudSyncIndicator` hiển thị trạng thái đồng bộ Cloud (`Đang đồng bộ...` / `Đã lưu Cloud` / `Lỗi — Bấm thử lại`, hoặc lưu trình duyệt ở chế độ Khách) thay cho nút Lưu thủ công. Bấm logo về trang chủ tự động flush bàn học hiện tại.
+* **Tính năng:** Chuyển đổi bàn học, tạo bàn học mới, nút bút chì `Pencil` đổi tên bàn học hiện tại và đổi tên từng bàn học trong dropdown qua modal React Portal (`z-[9995]`), và biểu tượng đám mây gọn nhẹ `CloudSyncIndicator` hiển thị trạng thái đồng bộ Cloud (`Đang đồng bộ...` / `Đã lưu Cloud` / `Lỗi — Bấm thử lại` kèm tooltip chi tiết `saveErrorMessage`, hoặc lưu trình duyệt ở chế độ Khách) thay cho nút Lưu thủ công. Bấm logo về trang chủ tự động flush bàn học hiện tại.
 
 ### 2. HUD Góc Trên-Phải: Chuỗi Ngày, Chợ Tài Liệu, Ví ViToken & Cấu Hình AI
 * **Vị trí file:** [`src/components/hud/TopRightWallet.tsx`](file:///F:/AppMaking/ViTudy/src/components/hud/TopRightWallet.tsx) (`TopRightWallet`)

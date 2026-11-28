@@ -35,10 +35,11 @@ import { PomodoroChip } from './PomodoroChip';
 interface CloudSyncIndicatorProps {
   isAuthenticated: boolean;
   saveStatus?: 'idle' | 'saving' | 'saved' | 'error';
+  saveErrorMessage?: string | null;
   onRetrySync: () => void;
 }
 
-function CloudSyncIndicator({ isAuthenticated, saveStatus, onRetrySync }: CloudSyncIndicatorProps) {
+function CloudSyncIndicator({ isAuthenticated, saveStatus, saveErrorMessage, onRetrySync }: CloudSyncIndicatorProps) {
   if (!isAuthenticated) {
     return (
       <button
@@ -59,12 +60,15 @@ function CloudSyncIndicator({ isAuthenticated, saveStatus, onRetrySync }: CloudS
   }
 
   if (saveStatus === 'error') {
+    const errTitle = saveErrorMessage
+      ? `Lỗi đồng bộ Cloud (${saveErrorMessage}) — Bấm thử lại`
+      : 'Lỗi đồng bộ Cloud — Bấm thử lại';
     return (
       <button
         type="button"
         data-testid="cloud-sync-indicator"
         onClick={onRetrySync}
-        title="Lỗi đồng bộ Cloud — Bấm thử lại"
+        title={errTitle}
         aria-label="Lỗi đồng bộ Cloud — Bấm thử lại"
         className="px-1.5 py-0.5 text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 rounded-md transition-colors cursor-pointer flex items-center gap-1 shrink-0"
       >
@@ -144,6 +148,7 @@ export function TopLeftNav() {
     startHostingRoom,
     multiplayerPermission,
     saveStatus,
+    saveErrorMessage,
     saveCurrentSpaceImmediately
   } = useStudySpace();
 
@@ -309,6 +314,7 @@ export function TopLeftNav() {
           <CloudSyncIndicator
             isAuthenticated={Boolean(user)}
             saveStatus={saveStatus}
+            saveErrorMessage={saveErrorMessage}
             onRetrySync={() => { void saveCurrentSpaceImmediately(); }}
           />
 

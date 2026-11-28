@@ -12,6 +12,20 @@ export interface OfflineOp {
   timestamp: number;
 }
 
+const UPSERT_TABLE_ORDER: Record<OfflineOp['table'], number> = {
+  study_spaces: 0,
+  desk_documents: 1,
+  document_pages: 2,
+  desk_drawings: 3,
+  inteline_threads: 4,
+};
+
+function isUnrecoverableUuidError(err: any): boolean {
+  const code = err?.code;
+  const msg = String(err?.message || '').toLowerCase();
+  return code === '22P02' || msg.includes('invalid input syntax for type uuid');
+}
+
 export class OfflineQueue {
   private static isFlushing = false;
 
@@ -34,6 +48,19 @@ export class OfflineQueue {
       });
     } catch (err) {
       console.warn('Lỗi ghi vào offline queue:', err);
+    }
+  }
+
+  /** Kiểm tra xem bàn học còn tác vụ chưa đồng bộ trong OfflineQueue hay không */
+  static async hasPendingForSpace(spaceId: string): Promise<boolean> {
+    if (!spaceId) return false;
+    const db = await getIDB();
+    if (!db) return false;
+    try {
+      const ops: OfflineOp[] = await db.getAll('offline_ops');
+      return ops.some((op) => op.spaceId === spaceId);
+    } catch {
+      return false;
     }
   }
 
@@ -77,7 +104,21 @@ export class OfflineQueue {
         return { done: 0, failed: 0 };
       }
 
-      for (const op of ops) {
+      // Đảm bảo thứ tự phụ thuộc khóa ngoại: study_spaces -> desk_documents -> document_pages -> drawings/threads
+      const sortedOps = [...ops].sort((a, b) => {
+        const orderA =
+          a.action === 'delete'
+            ? 10 - (UPSERT_TABLE_ORDER[a.table] ?? 0)
+            : (UPSERT_TABLE_ORDER[a.table] ?? 0);
+        const orderB =
+          b.action === 'delete'
+            ? 10 - (UPSERT_TABLE_ORDER[b.table] ?? 0)
+            : (UPSERT_TABLE_ORDER[b.table] ?? 0);
+        if (orderA !== orderB) return orderA - orderB;
+        return (a.id ?? 0) - (b.id ?? 0);
+      });
+
+      for (const op of sortedOps) {
         try {
           if (op.action === 'upsert') {
             const tableRef = supabase.from(op.table) as any;
@@ -96,6 +137,10 @@ export class OfflineQueue {
           done++;
         } catch (err) {
           console.warn(`Lỗi đồng bộ op ${op.id} lên ${op.table}:`, err);
+          if (isUnrecoverableUuidError(err) && op.id !== undefined) {
+            // Dọn bản ghi legacy hỏng định dạng UUID để tránh chặn hàng đợi vĩnh viễn
+            await db.delete('offline_ops', op.id);
+          }
           failed++;
         }
       }

@@ -4,6 +4,21 @@
 
 ---
 
+## 2026-11-29 01:05 — uncommitted (Khắc Phục Triệt Để Lỗi Đồng Bộ Cloud & Phòng Nhóm Khi Thêm Sách PDF)
+- **Task:** Sửa lỗi thêm sách PDF vào bàn học bị báo `"Lỗi — Bấm thử lại"` trên `TopLeftNav` và lỗi đồng bộ bàn học / phòng nhóm (`ISSUE-020`).
+- **Changed:**
+  - `src/lib/uuid.ts` *(mới)*: Thêm `UUID_REGEX`, `isValidUuid`, `createUuid`, `toDeterministicUuid`, `ensureUuid`, `migrateLegacySpacesToUuid`, `migrateLegacyStrokesToUuid` để chuyển đổi đồng nhất mọi ID legacy (`sticky-*`, `space-*`, `doc-book-*`, `stroke-*`, `thread-*`) sang UUID hợp lệ với PostgreSQL mà vẫn bảo toàn tham chiếu khóa ngoại.
+  - `src/lib/indexeddb.ts`: Nâng DB version lên `2`, thêm object store `page_images` cùng các helper `saveItemPageImagesToIDB`, `loadItemPageImagesFromIDB`, `deleteItemPageImagesFromIDB`.
+  - `src/data/mockSpaces.ts`: Đổi toàn bộ ID khởi tạo mặc định sang UUID v4 cố định.
+  - `src/services/StudySpaceService.ts`: Áp dụng `ensureUuid` ở tầng DB, loại bỏ key `id` khỏi `pageToRow` (dùng `onConflict: 'document_id,page_number'`) để tránh lỗi PostgREST `PGRST102` khi trộn trang cũ và mới, lọc `\u0000` và ép kiểu `INT` cho toàn bộ trường gửi Supabase, chia lô & `.range()` khi `loadSpaces` đọc `document_pages` >1000 dòng.
+  - `src/services/OfflineQueue.ts`: Sắp xếp thứ tự bảng theo cây phụ thuộc khóa ngoại khi `flush()` (`study_spaces` -> `desk_documents` -> `document_pages` -> `desk_drawings` -> `inteline_threads`), thêm `hasPendingForSpace`, và tự dọn op lỗi `22P02` không thể phục hồi.
+  - `src/context/StudySpaceContext.tsx`: Dùng `createUuid()` cho toàn bộ hàm tạo mới; chạy migration UUID khi khởi động; flush `OfflineQueue` trước `loadSpaces` và giữ lại thay đổi local nếu còn pending ops; ghi Cloud tuần tự (`saveSpace` -> `upsertItems` -> `saveThreads`/`saveStrokes`); tách ảnh `data:image/` sang IndexedDB `page_images` tránh `QuotaExceededError` 5MB `localStorage`; đồng bộ `spacesRef`/`strokesRef`/`activeSpaceIdRef` ngay trong render; giãn nhịp chunk `SYNC_ITEM_PAGES` và chủ động preload 4 trang đầu khi Host thêm sách có peer đang online; thêm `saveErrorMessage`.
+  - `src/hooks/useRealtimeMultiplayer.ts`: Cho phép peer có vai trò `editor` gửi `SYNC_ITEM_PAGES` hợp lệ khi thêm sách trong phòng nhóm.
+  - `src/components/hud/TopLeftNav.tsx`: Hiển thị chi tiết `saveErrorMessage` trong tooltip nút `"Lỗi — Bấm thử lại"`.
+  - `src/services/StudySpaceSync.test.ts`, `src/context/StudySpaceCloudSync.test.tsx`, `src/hooks/useRealtimeMultiplayer.test.ts`: Bổ sung unit test cho migration UUID, thứ tự FK, `pageToRow`, `OfflineQueue`, ảnh base64 PDF và quyền `SYNC_ITEM_PAGES` của editor.
+- **Verified by:** `npx tsc --noEmit` (pass), `pnpm test` (44/44 files, 215/215 tests pass), `pnpm run build` (15/15 static pages pass), `pnpm run docs:index` (344 symbols), `pnpm run docs:check` (pass).
+- **Open follow-ups:** Không.
+
 ## 2026-11-29 00:47 — uncommitted (Triển Khai Thiết Kế C: Đồng Bộ Ảnh Trang Sách Qua Storage + Lazy Load)
 - **Task:** Đồng bộ hình ảnh các trang sách PDF (kèm chữ) cho bạn học trong phòng nhóm qua Supabase Storage (`documents` bucket), Signed URL 1 giờ, nén WebP/JPEG, tải lười trang đang mở `N, N+1` và tự động dọn file khi đóng phòng/xóa sách.
 - **Changed:**

@@ -6,10 +6,11 @@
 
 ## 1. Tóm Tắt Dự Án & Sức Khỏe Repo (Health Summary)
 * **Định nghĩa (5 dòng):** GreenLearn (ViTudy) là không gian học thức số hóa tích hợp AI mô phỏng mặt bàn thực tế theo góc nhìn 2.5D kết hợp giao diện HUD hiện đại (bảng màu Trắng/Slate + điểm nhấn Xanh Lá `#16A34A`). Nền tảng kết hợp động cơ xử lý học thuật độc lập không tốn phí (Non-AI: OCR, TextRank, Cloze Quiz, Flashcard), cổng kết nối đa mô hình AI (ChatGPT Codex, Gemini BYOK, OpenAI System), học nhóm Realtime + WebRTC Voice Chat, và tích hợp MCP Antigravity.
-* **Giai đoạn phát triển:** Hoàn thiện toàn diện bàn học 2.5D, đa vật thể (Sách 980x640, Tờ giấy/Đề thi A4, Sticky Note, Code Block, Mind Map, Bảng tính, Slide, Voice Note Zalo, Sticker), đồng bộ Supabase Cloud + `OfflineQueue` có chỉ báo `CloudSyncIndicator` trên `TopLeftNav`, học nhóm Realtime & WebRTC Voice Chat, và MCP Server đọc/ghi an toàn.
+* **Giai đoạn phát triển:** Hoàn thiện toàn diện bàn học 2.5D, đa vật thể (Sách 980x640, Tờ giấy/Đề thi A4, Sticky Note, Code Block, Mind Map, Bảng tính, Slide, Voice Note Zalo, Sticker), đồng bộ Supabase Cloud chuẩn UUID + `OfflineQueue` theo thứ tự FK, lưu ảnh sách PDF qua IndexedDB `page_images`, chỉ báo `CloudSyncIndicator` kèm thông điệp lỗi trên `TopLeftNav`, học nhóm Realtime & WebRTC Voice Chat, và MCP Server đọc/ghi an toàn.
 * **Sức khỏe Repo (Health):**
   * `TypeScript`: **Pass** (`npx tsc --noEmit` 0 lỗi).
-  * `Unit Tests`: **Pass** (`pnpm test` 43/43 files, 210/210 tests pass).
+  * `Unit Tests`: **Pass** (`pnpm test` 44/44 files, 215/215 tests pass).
+  * `Production Build`: **Pass** (`pnpm run build` 15/15 static pages).
   * `Docs Check`: **Pass** (`pnpm run docs:index` & `pnpm run docs:check`).
 
 ---
@@ -142,11 +143,11 @@ graph TD
 ---
 
 ## 9. Năm Bản Ghi Nhật Ký Gần Nhất (Recent Changelog)
-1. `2026-11-07 17:20`: Cập nhật quy tắc AGENTS.md, xoá CLAUDE.md, triệt tiêu 100% emoji (Zero-Emoji Policy) chuyển sang icon SVG vector Morphicons/Lucide, siết chặt kỷ luật vẽ giao diện theo combo skill.
-2. `2026-11-07 17:10`: Xây dựng toàn bộ hệ thống "Bộ nhớ dự án" trong `docs/ai/` và script AST tự động hóa.
-3. `2026-11-07 16:55`: Sửa lỗi cắt cụt công thức sách, giải phóng tiêu đề chương, nâng cấp phân trang 940x630, Inteline popover.
-4. `2026-11-06 22:30`: Hoàn thành Phase 4 (GPU acceleration, Chợ KnowInherit 85/15, Multiplayer Bar UI).
-5. `2026-11-06 20:00`: Triển khai phân hệ Inteline hỏi đáp theo dòng và dây nối trực quan SVG threads.
+1. `2026-11-29 01:05`: Khắc phục triệt để lỗi đồng bộ Cloud & phòng nhóm khi thêm sách PDF (chuẩn hóa UUID toàn hệ thống + migration dữ liệu cũ, ghi Cloud tuần tự theo FK, bỏ key `id` lệch batch `document_pages`, tách ảnh trang sang IndexedDB `page_images`, giãn nhịp `SYNC_ITEM_PAGES`).
+2. `2026-11-29 00:47`: Triển khai Thiết kế C đồng bộ ảnh trang sách PDF trong phòng học nhóm qua Supabase Storage + Signed URL + lazy load `N, N+1`.
+3. `2026-11-29 00:46`: Thêm `CloudSyncIndicator` trên `TopLeftNav`, báo lỗi thật từ `StudySpaceService`, flush khi đóng tab/chuyển bàn, và `OfflineQueue` dedupe.
+4. `2026-11-29 00:43`: Cô lập `isEphemeralRoom`, bảo vệ dữ liệu chủ bàn / Guest khi mở link `?room=`.
+5. `2026-11-28 23:53`: Tối ưu upsert `document_pages` theo batch 25 trang, lọc `\u0000`, bỏ qua trang chưa đổi nội dung.
 
 ---
 
