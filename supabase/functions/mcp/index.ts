@@ -2,6 +2,7 @@ import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { getServiceRoleClient } from '../_shared/auth.ts';
 import {
   clampInt,
+  computeNextDeskPosition,
   DeskDocumentRowLike,
   DocumentPageRowLike,
   enforceDeskPayloadBudget,
@@ -9,6 +10,7 @@ import {
   mapRowToMcpDeskItem,
   negotiateProtocolVersion,
   truncateText,
+  validateCreateItemInput,
   validateItemTypes,
 } from './pure.ts';
 
@@ -76,6 +78,111 @@ const TOOL_DEFINITIONS = [
         },
       },
       required: ['item_id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'create_item',
+    description:
+      'Tạo một vật thể mới trên bàn học GreenLearn (sticky_note, paper, book, roadmap, code_block, mind_map, exam_sheet, spreadsheet, presentation, sticker, voice_note). Nếu bỏ trống x/y sẽ tự xếp vào vị trí trống tiếp theo.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        space_id: {
+          type: 'string',
+          description: 'UUID của bàn học cần tạo vật thể.',
+        },
+        item_type: {
+          type: 'string',
+          enum: [
+            'sticky_note',
+            'paper',
+            'book',
+            'roadmap',
+            'code_block',
+            'mind_map',
+            'exam_sheet',
+            'spreadsheet',
+            'presentation',
+            'sticker',
+            'voice_note',
+          ],
+          description: 'Loại vật thể cần tạo trên bàn học.',
+        },
+        title: {
+          type: 'string',
+          description: 'Tiêu đề của vật thể (1–200 ký tự).',
+        },
+        content: {
+          type: 'string',
+          description:
+            'Nội dung văn bản nhanh: dùng làm nội dung cho sticky_note, code cho code_block, hoặc nội dung trang 1 cho paper/book/roadmap.',
+        },
+        pages: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              content: { type: 'string' },
+            },
+            required: ['content'],
+          },
+          description: 'Danh sách các trang (tối đa 50) cho paper, book hoặc roadmap.',
+        },
+        x: { type: 'number', description: 'Tọa độ X trên bàn học (tùy chọn).' },
+        y: { type: 'number', description: 'Tọa độ Y trên bàn học (tùy chọn).' },
+        rotation: { type: 'number', description: 'Góc xoay độ (-180 đến 180, mặc định 0).' },
+        scale: { type: 'number', description: 'Tỷ lệ thu phóng (0.2 đến 3, mặc định 1).' },
+        width: { type: 'number', description: 'Chiều rộng tùy chọn (80–3000).' },
+        height: { type: 'number', description: 'Chiều cao tùy chọn (80–3000).' },
+        sticky_text: { type: 'string', description: 'Nội dung ghi chú cho sticky_note.' },
+        sticky_color: {
+          type: 'string',
+          description: 'Mã màu nền cho sticky_note (mặc định #FEF08A).',
+        },
+        text_align: {
+          type: 'string',
+          enum: ['left', 'center', 'right'],
+          description: 'Căn lề chữ cho sticky_note.',
+        },
+        is_bold: { type: 'boolean', description: 'In đậm chữ cho sticky_note.' },
+        cover_color: { type: 'string', description: 'Màu bìa cho book hoặc paper.' },
+        color_theme: { type: 'string', description: 'Chủ đề màu cho book/paper/roadmap.' },
+        code_language: {
+          type: 'string',
+          description: 'Ngôn ngữ lập trình cho code_block (ví dụ: python, typescript, javascript).',
+        },
+        code_snippet: { type: 'string', description: 'Mã nguồn cho code_block.' },
+        mind_map_parent_id: {
+          type: 'string',
+          description: 'UUID của node cha nếu là mind_map nhánh con.',
+        },
+        mind_map_color: { type: 'string', description: 'Màu của node mind_map.' },
+        exam_data: {
+          type: 'object',
+          description:
+            'Dữ liệu đề thi cho exam_sheet: { timeLimitMinutes?, teacherNote?, questions: [{ question, options, correctAnswer, explanation?, type? }] }.',
+        },
+        spreadsheet_data: {
+          type: 'object',
+          description: 'Dữ liệu bảng tính cho spreadsheet: { sheets: [{ name, rows }] }.',
+        },
+        presentation_data: {
+          type: 'object',
+          description:
+            'Dữ liệu slide cho presentation: { slides: [{ title, body, notes? }] }.',
+        },
+        sticker_data: {
+          type: 'object',
+          description: 'Dữ liệu nhãn dán cho sticker: { type, name, content, url? }.',
+        },
+        voice_note_data: {
+          type: 'object',
+          description: 'Dữ liệu ghi chú thoại cho voice_note: { duration, waveform, transcript? }.',
+        },
+      },
+      required: ['space_id', 'item_type', 'title'],
       additionalProperties: false,
     },
   },
@@ -382,6 +489,111 @@ async function handleGetItem(
   });
 }
 
+async function canWriteSpace(
+  supabase: ReturnType<typeof getServiceRoleClient>,
+  userId: string,
+  spaceId: string
+): Promise<boolean> {
+  const { data: space } = await supabase
+    .from('study_spaces')
+    .select('id, owner_id')
+    .eq('id', spaceId)
+    .maybeSingle();
+
+  if (!space) return false;
+  if (space.owner_id === userId) return true;
+
+  const { data: member } = await supabase
+    .from('space_members')
+    .select('role')
+    .eq('space_id', spaceId)
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  return member?.role === 'owner' || member?.role === 'editor';
+}
+
+async function handleCreateItem(
+  supabase: ReturnType<typeof getServiceRoleClient>,
+  userId: string,
+  args: Record<string, unknown>
+) {
+  const spaceId = args.space_id;
+  if (!isValidUuid(spaceId)) {
+    return toolResult('Tham số space_id không phải UUID hợp lệ.', true);
+  }
+
+  const writable = await canWriteSpace(supabase, userId, spaceId.trim());
+  if (!writable) {
+    return toolResult('Không tìm thấy bàn học hoặc bạn không có quyền tạo vật thể.', true);
+  }
+
+  const { data: existingDocs } = await supabase
+    .from('desk_documents')
+    .select('x, y, z_index')
+    .eq('space_id', spaceId.trim());
+
+  const defaults = computeNextDeskPosition(
+    (existingDocs || []) as Array<{ x?: number; y?: number; z_index?: number }>
+  );
+
+  const validated = validateCreateItemInput(args, defaults);
+  if (!validated.ok) {
+    return toolResult(validated.error, true);
+  }
+
+  const { row, pages } = validated.payload;
+  const { data: insertedDoc, error: insertError } = await supabase
+    .from('desk_documents')
+    .insert(row)
+    .select(
+      'id, space_id, title, item_type, x, y, rotation, scale, z_index, page_count, current_page_index, is_binder, color_theme, cover_color, sticky_text, sticky_color, text_align, is_bold, is_exam_sheet, exam_data, source_documents, width, height'
+    )
+    .single();
+
+  if (insertError || !insertedDoc) {
+    return toolResult('Không thể tạo vật thể trên bàn học.', true);
+  }
+
+  let insertedPages: DocumentPageRowLike[] = [];
+  if (pages.length > 0) {
+    const pageRows = pages.map((p) => ({
+      document_id: insertedDoc.id,
+      page_number: p.page_number,
+      title: p.title,
+      content: p.content,
+    }));
+    const { data: createdPages, error: pagesError } = await supabase
+      .from('document_pages')
+      .insert(pageRows)
+      .select('id, document_id, page_number, title, content')
+      .order('page_number', { ascending: true });
+
+    if (pagesError) {
+      await supabase.from('desk_documents').delete().eq('id', insertedDoc.id);
+      return toolResult('Không thể lưu nội dung trang cho vật thể.', true);
+    }
+    insertedPages = (createdPages || []) as DocumentPageRowLike[];
+  }
+
+  await supabase
+    .from('study_spaces')
+    .update({ updated_at: new Date().toISOString() })
+    .eq('id', spaceId.trim());
+
+  const mapped = mapRowToMcpDeskItem(
+    insertedDoc as DeskDocumentRowLike,
+    insertedPages,
+    { includeText: true, maxCharsPerItem: 20000 }
+  );
+
+  return toolResult({
+    spaceId: insertedDoc.space_id,
+    created: true,
+    item: mapped,
+  });
+}
+
 serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { status: 200, headers: mcpCorsHeaders });
@@ -474,6 +686,9 @@ serve(async (req: Request) => {
     }
     if (toolName === 'get_item') {
       return jsonRpcResult(id, await handleGetItem(supabase, auth.userId, toolArgs));
+    }
+    if (toolName === 'create_item') {
+      return jsonRpcResult(id, await handleCreateItem(supabase, auth.userId, toolArgs));
     }
     return jsonRpcError(id, -32601, `Tool not found: ${String(toolName)}`);
   }

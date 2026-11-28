@@ -7,6 +7,8 @@ import {
   negotiateProtocolVersion,
   mapRowToMcpDeskItem,
   enforceDeskPayloadBudget,
+  computeNextDeskPosition,
+  validateCreateItemInput,
   DeskDocumentRowLike,
 } from '../../supabase/functions/mcp/pure';
 
@@ -119,5 +121,95 @@ describe('MCP pure helpers', () => {
     const byteCapped = enforceDeskPayloadBudget(hugeItems, 300, 150 * 1024);
     expect(byteCapped.items.length).toBeLessThan(10);
     expect(byteCapped.truncated).toBe(true);
+  });
+
+  it('computes next desk position and z_index cleanly', () => {
+    expect(computeNextDeskPosition([])).toEqual({ nextX: 120, nextY: 120, nextZIndex: 1 });
+    expect(
+      computeNextDeskPosition([
+        { x: 120, y: 120, z_index: 3 },
+        { x: 440, y: 120, z_index: 7 },
+      ])
+    ).toEqual({ nextX: 760, nextY: 120, nextZIndex: 8 });
+  });
+
+  it('validates create_item inputs across item types', () => {
+    const spaceId = '550e8400-e29b-41d4-a716-446655440001';
+
+    const badSpace = validateCreateItemInput({
+      space_id: 'bad',
+      item_type: 'sticky_note',
+      title: 'Test',
+    });
+    expect(badSpace.ok).toBe(false);
+
+    const sticky = validateCreateItemInput(
+      {
+        space_id: spaceId,
+        item_type: 'sticky_note',
+        title: 'Ghi chú ôn tập',
+        content: 'Nhớ công thức đạo hàm',
+        sticky_color: '#BBF7D0',
+        is_bold: true,
+      },
+      { nextX: 440, nextY: 120, nextZIndex: 5 }
+    );
+    expect(sticky.ok).toBe(true);
+    if (sticky.ok) {
+      expect(sticky.payload.row.x).toBe(440);
+      expect(sticky.payload.row.z_index).toBe(5);
+      expect(sticky.payload.row.sticky_text).toBe('Nhớ công thức đạo hàm');
+      expect(sticky.payload.row.sticky_color).toBe('#BBF7D0');
+      expect(sticky.payload.row.is_bold).toBe(true);
+    }
+
+    const code = validateCreateItemInput({
+      space_id: spaceId,
+      item_type: 'code_block',
+      title: 'Binary Search',
+      code_language: 'python',
+      content: 'def bs(a, x): pass',
+    });
+    expect(code.ok).toBe(true);
+    if (code.ok) {
+      expect(code.payload.row.color_theme).toBe('python');
+      expect(code.payload.row.sticky_text).toBe('def bs(a, x): pass');
+    }
+
+    const book = validateCreateItemInput({
+      space_id: spaceId,
+      item_type: 'book',
+      title: 'Giải tích 1',
+      pages: [
+        { title: 'Chương 1', content: 'Giới hạn hàm số' },
+        { title: 'Chương 2', content: 'Đạo hàm' },
+      ],
+    });
+    expect(book.ok).toBe(true);
+    if (book.ok) {
+      expect(book.payload.row.page_count).toBe(2);
+      expect(book.payload.pages).toHaveLength(2);
+      expect(book.payload.pages[1].page_number).toBe(2);
+    }
+
+    const exam = validateCreateItemInput({
+      space_id: spaceId,
+      item_type: 'exam_sheet',
+      title: 'Đề kiểm tra nhanh',
+      exam_data: {
+        questions: [
+          {
+            question: '1 + 1 = ?',
+            options: ['1', '2', '3', '4'],
+            correctAnswer: 1,
+          },
+        ],
+      },
+    });
+    expect(exam.ok).toBe(true);
+    if (exam.ok) {
+      expect(exam.payload.row.is_exam_sheet).toBe(true);
+      expect((exam.payload.row.exam_data as any).totalQuestions).toBe(1);
+    }
   });
 });

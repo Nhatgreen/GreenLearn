@@ -1,6 +1,6 @@
 # 03_SYMBOL_INDEX.md — Chỉ Mục Toàn Bộ Ký Hiệu Codebase ViTudy
 
-> **Commit Hash:** `87d2dff`  
+> **Commit Hash:** `3acd357`  
 > **Cập nhật lần cuối:** `2026-11-28`  
 > **Quy ước:** Symbol | Kind | File:Lines (Symbol) | Vai trò chức năng
 
@@ -225,7 +225,7 @@ Tài liệu này được đồng bộ tự động qua `npm run docs:index` và
 | `AboutPage` | `component` | [src/app/about/page.tsx:L9-L181](file:////home/nhat/Documents/DUT/GreenLearn/src/app/about/page.tsx) | Thành phần nghiệp vụ của phân hệ Types & Data |
 | `AccountSettings` | `component` | [src/components/profile/AccountSettings.tsx:L31-L497](file:////home/nhat/Documents/DUT/GreenLearn/src/components/profile/AccountSettings.tsx) | Thành phần nghiệp vụ của phân hệ Types & Data |
 | `ActiveToolType` | `type` | [src/types/studyspace.ts:L153-L160](file:////home/nhat/Documents/DUT/GreenLearn/src/types/studyspace.ts) | Thành phần nghiệp vụ của phân hệ Types & Data |
-| `AntigravityMcpSettings` | `component` | [src/components/profile/AntigravityMcpSettings.tsx:L72-L407](file:////home/nhat/Documents/DUT/GreenLearn/src/components/profile/AntigravityMcpSettings.tsx) | Thành phần nghiệp vụ của phân hệ Types & Data |
+| `AntigravityMcpSettings` | `component` | [src/components/profile/AntigravityMcpSettings.tsx:L72-L421](file:////home/nhat/Documents/DUT/GreenLearn/src/components/profile/AntigravityMcpSettings.tsx) | Thành phần nghiệp vụ của phân hệ Types & Data |
 | `AuthCallbackPage` | `component` | [src/app/auth/callback/page.tsx:L8-L98](file:////home/nhat/Documents/DUT/GreenLearn/src/app/auth/callback/page.tsx) | Thành phần nghiệp vụ của phân hệ Types & Data |
 | `AuthForm` | `component` | [src/components/auth/AuthForm.tsx:L15-L139](file:////home/nhat/Documents/DUT/GreenLearn/src/components/auth/AuthForm.tsx) | Thành phần nghiệp vụ của phân hệ Types & Data |
 | `AuthPage` | `component` | [src/app/auth/page.tsx:L12-L143](file:////home/nhat/Documents/DUT/GreenLearn/src/app/auth/page.tsx) | Thành phần nghiệp vụ của phân hệ Types & Data |

@@ -1,8 +1,8 @@
 # 00_INDEX.md — Chỉ Mục & Giao Thức Bộ Nhớ Dự Án ViTudy
 
 > **Commit Hash:** `Current Working Tree`  
-> **Cập nhật lần cuối:** `2026-11-22`  
-> **Trạng thái Codebase:** Hoàn thiện phương thức và giao diện đổi tên bàn học toàn diện (StudySpaceService.renameSpace & StudySpaceContext.renameSpace, TopLeftNav rename modal & inline action, HomePage desktop/mobile rename actions); 38/38 test suites pass (179/179 tests), 15/15 static pages build pass, docs:check pass.
+> **Cập nhật lần cuối:** `2026-11-28`  
+> **Trạng thái Codebase:** Bổ sung MCP tool `create_item` cho phép Antigravity tạo 11 loại vật thể trên bàn học (`supabase/functions/mcp`); 39/39 test suites pass (189/189 tests), docs:check pass.
 
 ---
 

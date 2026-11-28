@@ -4,6 +4,15 @@
 
 ---
 
+## 2026-11-28 23:09 — uncommitted (Bổ Sung MCP Tool `create_item` Tạo Vật Thể Trên Bàn Học)
+- **Task:** Thêm tool `create_item` vào MCP server (`supabase/functions/mcp`) để Antigravity có thể tạo vật thể mới trực tiếp trên bàn học GreenLearn.
+- **Changed:**
+  - `supabase/functions/mcp/pure.ts`: Thêm `computeNextDeskPosition` (tự tính tọa độ lưới và `z_index` tiếp theo) và `validateCreateItemInput` (hỗ trợ đầy đủ 11 loại vật thể: `sticky_note`, `paper`, `book`, `roadmap`, `code_block`, `mind_map`, `exam_sheet`, `spreadsheet`, `presentation`, `sticker`, `voice_note`).
+  - `supabase/functions/mcp/index.ts`: Thêm `TOOL_DEFINITIONS` cho `create_item`, `canWriteSpace` (kiểm tra quyền `owner_id` hoặc `space_members.role IN ('owner','editor')`), và `handleCreateItem` (ghi `desk_documents`, `document_pages`, cập nhật `study_spaces.updated_at`).
+  - `src/lib/mcpPure.test.ts`: Bổ sung unit tests cho `computeNextDeskPosition` và `validateCreateItemInput`.
+- **Verified by:** `pnpm test` (39/39 test files, 189/189 tests pass), `pnpm run docs:index` (315 symbols), `pnpm run docs:check` pass.
+- **Open follow-ups:** Chờ Sếp xác nhận deploy Edge Function `mcp` lên Supabase production (`npx supabase functions deploy mcp --use-api --yes`).
+
 ## 2026-11-22 22:38 — uncommitted (Bổ Sung Phương Thức & Giao Diện Đổi Tên Bàn Học Toàn Diện)
 - **Task:** Thêm phương thức đổi tên bàn học (Study Space Renaming) ở cả tầng Service, State Context và giao diện người dùng theo yêu cầu của Sếp:
   1. **Tầng Service (`StudySpaceService.renameSpace`):**
