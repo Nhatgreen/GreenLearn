@@ -42,10 +42,11 @@ export const metadata: Metadata = {
   description: 'Không gian học tập trực quan 2.5D miễn phí, tích hợp trợ lý AI thông minh.',
   icons: {
     icon: [
-      { url: `${basePath}/icons/greenlearn-icon.png`, type: 'image/png' },
-      { url: `${basePath}/favicon.ico` },
+      { url: `${basePath}/icons/greenlearn-icon.png?v=2`, type: 'image/png' },
+      { url: `${basePath}/favicon.ico?v=2`, type: 'image/x-icon' },
     ],
-    apple: `${basePath}/apple-touch-icon.png`,
+    shortcut: `${basePath}/favicon.ico?v=2`,
+    apple: `${basePath}/apple-touch-icon.png?v=2`,
   },
   manifest: `${basePath}/manifest.json`,
 };
@@ -67,9 +68,9 @@ export default function RootLayout({
         <meta httpEquiv="Pragma" content="no-cache" />
         <meta httpEquiv="Expires" content="0" />
         <link rel="manifest" href={`${basePath}/manifest.json`} />
-        <link rel="icon" href={`${basePath}/icons/greenlearn-icon.png`} type="image/png" />
-        <link rel="shortcut icon" href={`${basePath}/favicon.ico`} />
-        <link rel="apple-touch-icon" href={`${basePath}/apple-touch-icon.png`} />
+        <link rel="icon" href={`${basePath}/icons/greenlearn-icon.png?v=2`} type="image/png" />
+        <link rel="shortcut icon" href={`${basePath}/favicon.ico?v=2`} />
+        <link rel="apple-touch-icon" href={`${basePath}/apple-touch-icon.png?v=2`} />
         <meta name="theme-color" content="#16A34A" />
         <script
           dangerouslySetInnerHTML={{

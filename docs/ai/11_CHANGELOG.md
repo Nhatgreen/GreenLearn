@@ -4,6 +4,14 @@
 
 ---
 
+## 2026-11-29 00:15 — uncommitted (Thay Thế Toàn Bộ Favicon & Icon Cũ Thành GreenLearn)
+- **Task:** Sửa lỗi thanh tìm kiếm và tab trình duyệt vẫn hiển thị icon cũ màu đỏ `√T` của ViTudy.
+- **Changed:**
+  - `src/app/favicon.ico`: Thay thế file PNG 2000×2000 cũ (`√T`) bằng `public/favicon.ico` (icon GreenLearn chuẩn 16×16 & 32×32).
+  - `public/favicon.png`, `public/icon.png`, `public/logo.png`, `public/icons/logo.png`: Thay thế toàn bộ bản sao ảnh cũ `√T` bằng `public/icons/greenlearn-icon.png`.
+  - `src/app/layout.tsx`: Thêm `?v=2` cache-busting cho `icons.icon`, `icons.shortcut`, `icons.apple` và các thẻ `<link>` trong `<head>`.
+- **Verified by:** `npx tsc --noEmit` (pass), `pnpm run docs:index` (325 symbols), `pnpm run docs:check` (pass).
+
 ## 2026-11-29 00:12 — uncommitted (Khắc Phục Mất Sách Khi Mời Bạn Học Nhóm Qua Realtime Broadcast)
 - **Task:** Sửa lỗi bạn học vào phòng nhóm không thấy sách/tài liệu nhiều trang do gói `SYNC_SPACE_ITEMS` / `SYNC_SPACE_STATE` / `ADD_ITEM` chứa ảnh base64 133 trang (~20MB) vượt quá giới hạn 256KB của Supabase Realtime Broadcast.
 - **Changed:**
